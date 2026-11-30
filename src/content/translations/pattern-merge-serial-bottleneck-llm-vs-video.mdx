@@ -1,0 +1,266 @@
+---
+title: "Two AI Scaling Boundaries: Why Compute Scales Video More Cleanly Than Agents"
+summary: "Throw ten times more GPUs and data at video generation in 2026 and the race converges quickly to hyperscalers with compute clusters and distribution, forcing even OpenAI Sora and xAI's video group to pull back. Do the same in language and agent post-training and teams keep running into discrete pattern merging, straggler sandbox rollouts, and verifier fidelity. Drawing on a dozen 2025 to 2026 primary papers and public researcher accounts, this post unpacks both scaling boundaries and the headcount math that even lean cores cannot dodge."
+sourceFile: "pattern-merge-serial-bottleneck-llm-vs-video.mdx"
+sourceHash: "83707da6f2e7fe7e345f7b013b25ce7b9d033f6e251f0e5a286e88f6d0136c2e"
+draft: false
+---
+
+import Callout from '../../components/blog/Callout.astro'
+import Figure from '../../components/blog/Figure.astro'
+import TechGraph from '../../components/blog/TechGraph.astro'
+import Comparison from '../../components/blog/Comparison.astro'
+import Steps from '../../components/blog/Steps.astro'
+import StepItem from '../../components/blog/StepItem.astro'
+import PatternScalingLab from '../../components/blog/PatternScalingLab.astro'
+
+In 2026, two halves of the AI industry played out in opposite directions.
+
+In video generation, visual fidelity, duration, and audio-video sync jumped visibly in a single year, yet the table shrank. At the end of March, OpenAI announced it was shutting down its standalone Sora video app (according to the Wall Street Journal via TechCrunch, the service still burned roughly $1 million a day in compute even as active users slid from around one million at peak to under 500,000). By mid-November, The Information reported that xAI cut back its Grok video team to shift GPUs toward coding models. By year-end, almost every lab still competing at the top of generalist video foundation models belonged to a platform giant with its own clusters and distribution channels: ByteDance Seedance, Kuaishou Kling, Alibaba Wan, Google Veo, and MiniMax Hailuo. Earlier standalone pioneers like Runway, Pika, and Luma now expose Veo and Kling directly inside their own interfaces, pivoting into multi-model editing studios.
+
+Language and agent post-training looked completely different. On flagship reasoning and agent models, thousand-person multi-track labs did not steamroll flat cores of one to three hundred people (such as DeepSeek's roughly 100-person core research layer and ~270 research and engineering contributors in V4 acknowledgments, Moonshot Kimi's 300+ flat organization without middle layers, or small vertical teams specializing open weights). Plenty of big-lab researchers share the same frustration privately: ten sub-teams each land clean wins on their own branches, yet once everyone tries to merge those ten improvements into the single release checkpoint, changes stop composing and every extra team makes the pipeline heavier.
+
+Taken separately, these read like business headlines. Put side by side, they point to one structural divide: **even when both fields pour GPUs and data into Transformers, video generation and language agents hit completely different scaling boundaries.** Video lives in a continuous spatiotemporal latent space where heavy curation pipelines and cluster throughput translate fairly cleanly into quality, pulling the race toward capital and inference amortization. Language and agent models cram a dozen discrete behavioral **patterns** (thinking length, tool-calling protocols, output schemas, refusal tone) into one live chat checkpoint. Sparse RL supervision, conflicting data chunks, and asynchronous sandbox tails lock scale-up behind serial **trunk merging** (consolidating specialized branches back into a single flagship model).
+
+Push one layer deeper into 2026 practice and the story moves past simple "lean startups beat bloated giants" folklore. Two real shifts are already redrawing this boundary. On one side, generalist agent flagships now need 15 to 20 capability tracks, and the floor of 2 to 3 domain experts plus sandbox and labeling support per track breaks the tiny-core ideal even at DeepSeek and Kimi. On the other side, Multi-Teacher On-Policy Distillation (MOPD) helps large labs loosen the within-round merge lock, yet still cannot eliminate same-origin distribution constraints or cross-generation trunk synchronization.
+
+<Callout type="info" title="Sources, Scope, and Reporting Boundaries">
+This note cross-checks the full text of `MOPD` (arXiv:2606.30406v1) alongside core experimental sections and original figures from `Mapping Post-Training Forgetting` (arXiv:2510.17776v1), `RL Forgets!` (arXiv:2607.04364v4), and `Seaweed-7B` (arXiv:2504.08685v2), paired with `Chunky Post-Training` (2602.05910v1), `Rethinking OPD` (2604.13016v2), `Nemotron-Cascade` (2512.13607v2), `To Mix or To Merge` (2602.12566v4), `SFT Conflicts, RL Coexists` (2608.03573v2), and 2025 to 2026 public essays and talks by Shunyu Yao, Jason Wei, Andrej Karpathy, Ilya Sutskever, John Schulman, Anthropic, and frontline engineers.<br />
+The focus stays strictly on engineering scaling boundaries: no DiT architecture derivations and no company valuations. For the broader 2026 open post-training compute inversion and its six open problems, see [Open Post-Training Frontiers 2026](/blog/open-post-training-frontiers-2026). Media-reported figures such as Sora's daily compute burn and lab headcounts are labeled explicitly and kept separate from paper measurements.
+</Callout>
+
+<TechGraph
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/pipeline-parallel-vs-serial-en.svg"
+  title="PARALLEL LATENT SCALING VS. SERIAL PATTERN INTEGRATION"
+  caption="Video generation scales through highly parallel data pipelines in continuous latents and task-separated endpoints, making extra compute easier to cash out as quality; language and agent models force discrete policies through one serial trunk merge where regressions and stale rollouts slow iteration (author-drawn, synthesizing MOPD, Seaweed-7B, and cited reports)."
+/>
+
+## Why Compute Still Buys Video Quality, Yet Rarely Buys a Coherent Agent
+
+Lay both engineering pipelines side by side and the split shows up immediately. People lump video and language together as "just scale compute," overlooking that they operate under completely different **output-space geometry, supervision density, and serving topology**.
+
+### Video's Real Moat: Continuous Canvas, Parallel Filtering, and Heavy Inference Burn
+
+Start with why video generation tilts naturally toward capital-heavy platforms. ByteDance Seed's preprint `Seaweed-7B` ([arXiv:2504.08685v2](https://arxiv.org/abs/2504.08685v2), May 2025) makes for an illuminating benchmark because the authors intentionally capped parameters at 7B to test a cost-effective, resource-constrained foundation model. Even with that restraint, training a single 7B base from scratch burned **665,000 H100 GPU hours**. For scale context, the report notes in its introduction that Meta's 30B-parameter `Movie Gen` ([arXiv:2410.13720v2](https://arxiv.org/abs/2410.13720v2)), handling up to 73K video tokens, trained on over **6,000 H100 GPUs**, while Alibaba's `Wan` ([arXiv:2503.20314v2](https://arxiv.org/abs/2503.20314v2)) likewise rests on multi-billion-scale image and video corpora.
+
+Training is only the entry ticket. What actually crushes standalone video startups is serving economics after launch. Page 2 of Seaweed-7B states it plainly: video generation inference costs orders of magnitude more than language, image, or audio generation. Sora's 2026 shutdown put that math on the table in public. Even OpenAI, sitting on top-tier compute allocation, decided that burning roughly $1 million a day on a standalone consumer video app with slipping retention lost out to moving those GPUs into coding tools and core models. Platform giants like ByteDance (Douyin, Hongguo short dramas), Kuaishou, Google (YouTube, Workspace, Cloud), and Alibaba Cloud can both absorb million-GPU-hour training runs and amortize video inference inside existing content and cloud funnels.
+
+More decisive than raw capex is **extreme parallelism** inside the video data pipeline. Seaweed-7B built an industrial curation line over roughly 100 million video clips averaging 8 seconds each: temporal shot detection, black-bar and watermark cropping, a six-stage quality filter (basic attributes, aesthetic sharpness, optical-flow motion magnitude, jitter and speed checks, safety, and artifact detection, cutting invalid clips from **42%** down to **2.9%**), followed by a 7B captioner distilled from a 72B VLM generating dense and concise dual captions in parallel. Those operators carry almost no cross-policy coupling. Add ten times the machines and annotators and cleaned throughput scales close to linearly.
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/seaweed-data-pipeline-fig2.png"
+  alt="Seaweed-7B industrial video data processing pipeline overview covering raw video ingestion, shot cutting, cropping, filtering, deduplication, and caption generation"
+  caption="Seaweed-7B processes roughly 100 million video clips through highly parallel filtering and captioning operators, slashing invalid clips from 42% to 2.9% in a classic large-scale data engineering and cluster-throughput race (Source: ByteDance Seed, Seaweed-7B, arXiv:2504.08685v2, Figure 2)."
+  width="95%"
+/>
+
+Video generation certainly has internal tradeoffs and post-training friction: unified multi-task video DiTs wrestle with camera control, subject consistency, audio-video sync, and visual aesthetics during pretraining and mixed fine-tuning. Section 3.3.2 of Seaweed-7B explicitly documents that SFT on 700K curated high-aesthetic videos (upweighting 50K top clips across 256 GPUs) boosts aesthetics while degrading motion smoothness and prompt adherence, forcing a follow-up low-learning-rate Diffusion-DPO stage (4 generated clips per prompt ranked best vs. worst by annotators). Right next to that sits a pivotal engineering sentence: **post-training for text-to-video and image-to-video is carried out independently**. Because users pick video modes by separate product entry points, video teams keep an architectural escape hatch at serving time and do not have to jam fifteen discrete tool protocols into one shared chat checkpoint.
+
+### Back to Language and Agents: Sparse Supervision, Chunky Data Contamination, and One Coupled Trunk
+
+Switch to language and agents and the physical constraints flip completely. Inside a single conversation thread, a user discusses quarterly earnings on turn one, asks the model to patch three code files and run unit tests on turn two, and demands strict JSON Schema output on turn three. Even when a product delegates subtasks to sub-agents, the flagship orchestrator facing the user still relies on **one shared checkpoint** to preserve conversation continuity and KV cache while switching across a dozen behavioral rules inside one discrete token stream.
+
+Before bringing in any equations, three grounded engineering constraints explain why throwing more GPUs and teams at a single language trunk quickly stops paying off:
+
+First, **supervision narrows from a flood to a straw**. In his October 2025 Dwarkesh podcast interview, Andrej Karpathy offered a sharp image for reasoning and agent RL: the model is "sucking supervision through a straw." An agent samples thousands of tokens and fires a dozen tool calls, only to receive a single coarse pass/fail scalar at the end. Pretraining and video diffusion, by contrast, get dense supervision on every token or spatiotemporal patch. When feedback is that sparse over long horizons, training turns hyper-sensitive to environment quality and recipes rather than bowing to brute cluster size. One month later on the same show, Ilya Sutskever framed the same inflection: the pure scaling era from 2020 to 2025 is handing the baton back to an age of research, because raw pretraining scale no longer irons out jagged generalization failures.
+
+Second, **discrete behavioral chunks plant silent spurious correlations**. In February 2026, Seoirse Murray, John Schulman, Collin Burns, and co-authors published `Chunky Post-Training` ([arXiv:2602.05910v1](https://arxiv.org/abs/2602.05910v1)), putting an exact name on what practitioners casually call pattern clashes. Post-training never moves along one smooth loss surface; it stitches together dozens of targeted data chunks. Each chunk carries unintended incidental associations between surface formatting and content that humans overlook while models memorize immediately. Testing Claude 4.5, GPT-5.1, Grok 4.1, Gemini 3, and open Tülu 3, the authors triggered weird cross-domain failures such as models refusing harmless factual questions simply because the prompt echoed a specific formatting template.
+
+Third, **single-trunk merging compounds software merge conflicts with policy drift**. Structurally, it resembles ten product teams editing the same core trading state machine: every branch stays green in local tests, then piles into a serial merge queue where each conflict triggers full regression runs. Model merging adds two nastier traps on top. All capabilities share attention layers and routing dynamics (even in sparse MoE models, shared attention blocks and router drift spread cross-domain interference), so naive weight averaging breaks long reasoning chains. Worse, modern RL relies on the model rolling out trajectories under the current trunk policy; once the trunk shifts its thinking tags or tool schema, trajectories and reward signals collected by other pods against last week's trunk go stale overnight. That capability tug-of-war already starts in mid-training when balancing long CoT, code, and long context, then hardens into a strict serial gate during post-training.
+
+### 2025 to 2026 Evidence: If Papers Say RL Coexists, Why Do Labs Still Split Specialists?
+
+Cherry-picking only papers that prove "merging always breaks" would turn this into an echo chamber. What makes 2026 genuinely interesting is the **live tension between controlled academic results and industrial flagship practice**.
+
+Start with the evidence proving pattern override and forgetting. Researchers at the Tübingen AI Center published `Mapping Post-Training Forgetting in Language Models at Scale` ([arXiv:2510.17776v1](https://arxiv.org/abs/2510.17776v1), October 2025), moving past aggregate benchmark averages to inspect sample-level 1-to-0 forgetting (right before post-training, wrong after). Manual inspection caught a textbook pattern collision: code-heavy reasoning models (`OpenCodeReasoner` and `Nemotron Code Reasoning`), when handed standard multiple-choice questions whose choices contained numbers, refused to output the requested option letter, answering with raw numbers or wrapping the answer in Python code blocks instead. The knowledge stayed intact; the newly burned-in coding pattern simply overrode general instruction following. Section 4 of the same paper tested offline weight merging (EMA / LERP / SLERP) between `Qwen2.5-Coder-7B` or `OpenThinker3-7B` and the base model, showing that even light interpolation loses accuracy and fails to reliably undo forgetting.
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/forgetting-merge-fig8.png"
+  alt="Sample-level forgetting and backward transfer radar comparison when merging Qwen2.5 Base with Qwen2.5 Coder 7B"
+  caption="Offline weight interpolation between Qwen2.5 Base and Qwen2.5 Coder 7B (relative to the Coder baseline; left radar shows 1->0 sample-level forgetting, right radar shows 0->1 backward transfer) still incurs moderate forgetting with almost no positive transfer, confirming that simple parameter-space merging cannot resolve behavioral clashes (Source: Harmon et al., arXiv:2510.17776v1, Figure 8)."
+  width="90%"
+/>
+
+Does pure RL avoid forgetting? `RL Forgets!` ([arXiv:2607.04364v4](https://arxiv.org/abs/2607.04364v4), Southeast University et al., updated v4 in November 2026) tested sequential post-training on MRCL, a five-domain multimodal continual benchmark spanning medicine, navigation, math, puzzles, and finance without historical replay. On `Qwen3-VL-4B`, general multimodal average accuracy dropped from a **59.50%** base to **44.89%** under full SFT, yet still fell to **53.09%** under standard GRPO, **51.83%** under Dr.GRPO, and **50.90%** under GSPO (reproduced at 2B and 8B). The mechanism is objective mismatch: GRPO's KL penalty constrains drift only on the **current new-task distribution**, leaving old-task behaviors unprotected.
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/rl-forgets-pareto-fig2.png"
+  alt="Plasticity-stability Pareto comparison across SFT, GRPO, Dr.GRPO, and GSPO on the MRCL continual post-training benchmark"
+  caption="On the replay-free five-stage MRCL continual multimodal reasoning benchmark, standard GRPO, Dr.GRPO, and GSPO suffer clear accuracy degradation on prior capabilities alongside full SFT (horizontal axis shows negative backward drift), falsifying the assumption that pure RL is automatically immune to cross-domain forgetting (Source: Luo et al., arXiv:2607.04364v4, Figure 2)."
+  width="88%"
+/>
+
+Yet do not jump to "multi-domain RL always collapses." Several solid 2026 papers measured the exact opposite in clean reasoning setups. `To Mix or To Merge` ([arXiv:2602.12566v4](https://arxiv.org/abs/2602.12566v4), on `Qwen3-4B-Base` across math, code, science, instruction following, and agents) observed little mutual interference and even synergy across reasoning-heavy RLVR tasks. ICLR 2026's `Enough is as good as a feast` ([arXiv:2607.22039v1](https://arxiv.org/abs/2607.22039v1)) and `SFT Conflicts, RL Coexists` ([arXiv:2608.03573v2](https://arxiv.org/abs/2608.03573v2)) backed this theoretically at the parameter level: **SFT interference is dominated by large gradient norms and degrades sharply under merging, whereas on-policy RL produces sparser, variance-bounded, near-orthogonal updates that coexist far better in pure small-scale reasoning experiments.** Even Thinking Machines, an early champion of on-policy distillation, swung back from dual-branch RL plus MOPD to single-stage joint RL for its November 2026 `Inkling 2 Small` release.
+
+So here is the real question: **if academic papers show RL gradients are near-orthogonal, why did almost every major 2026 open flagship (Xiaomi MiMo-V2-Flash, Zhipu GLM-5, DeepSeek-V4, NVIDIA Nemotron 3 Ultra, Moonshot Kimi K3) converge on "train 5 to 10+ domain specialist teachers first, then merge via MOPD"?**
+
+Put frontline engineering notes together and the answer is practical rather than mystical. Small-scale gradient orthogonality does not survive **three industrial systems frictions** at flagship scale:
+First, **upstream SFT and chunky data contamination**: flagships are never pure math plus competitive coding; once complex tool schemas, open writing, and persona safety enter via SFT chunks, `Chunky Post-Training` format clashes immediately show up. Former Kimi RL infrastructure lead Fanqing Meng (`@FanqingMengAI`) noted directly on X in January 2026 that throwing heterogeneous domains into one joint RL stage from scratch triggers noticeable interference, pushing open-weights teams toward model merging and MOPD.
+Second, **heterogeneous rollout latency and token-budget distortion**: NVIDIA's `Nemotron-Cascade` ([arXiv:2512.13607v2](https://arxiv.org/abs/2512.13607v2)) spelled out the infra headache. Math problems grade in seconds while SWE repositories spin up Docker containers and run test suites for minutes, and search waits on external networks; mixing them into synchronous batches leaves expensive GPUs idling on long tails. Commenting on `Inkling 2 Small`'s return to joint RL in November 2026, Microsoft Research's Wenlin Yao (`@YaoWenlin`) highlighted one telling ratio: coding accounted for **38.5%** of rollouts yet consumed **65%** of total tokens. Balancing heterogeneous domains by sample count, token budget, GPU-hours, or convergence speed turns into a fragile juggling act.
+Third, **blast radius on reward hacks**: tie a dozen domains into one joint RL run and a single broken verifier forces a full hundred-GPU restart.
+
+In June 2026, Xiaomi LLM Core and Peking University published `MOPD` ([arXiv:2606.30406v1](https://arxiv.org/abs/2606.30406v1)), benchmarking five integration routes on the exact same `Qwen3-30B-A3B` shared SFT trunk across math (AIME25/26, avg@32 to tame 30-problem variance), instruction following (IFBench/IFEval single-run), and software engineering (SWE-bench Verified single-run, temperature 1.0; open chat and safety were not evaluated). Normalized with the SFT student at `0.000` and each domain's dedicated RL teacher at `1.000`:
+
+| Integration Route | AIME25 (%) | AIME26 (%) | IFBench (%) | IFEval (%) | SWE-bench Verified (%) | Normalized 3-Domain Score | Core Bottleneck & Cost |
+|---|---:|---:|---:|---:|---:|---:|---|
+| SFT Starting Trunk (Student) | 45.42 | 54.48 | 42.69 | 84.17 | 35.80 | 0.0000 | Shared baseline checkpoint |
+| Dedicated Domain RL Teachers (Ceiling) | 54.79 | 63.65 | 78.40 | 95.50 | 51.20 | 1.0000 | Split across 3 weights; cannot serve as one flagship |
+| Param-Merge (Linear Averaging) | 47.81 | 59.58 | 53.74 | 88.79 | 39.60 | 0.3280 | Severe weight-space collision across IF and SWE |
+| Cascade RL (Serial IF → Math → SWE) | 48.54 | 61.88 | 77.11 | 95.80 | 47.80 | 0.7752 | Math recovers only 57% of gap and drops further during SWE |
+| Off-Policy Finetune (Offline SFT) | 51.56 | 63.44 | 80.95 | 93.35 | 45.80 | 0.8241 | Exposure bias on multi-turn SWE recovers only 65% of gap |
+| Param-Merge (Task Arithmetic) | 49.38 | 63.96 | 78.23 | 95.81 | 48.80 | 0.8574 | Coefficient-sensitive; Math recovers only 73%, brittle in production |
+| Mix-RL (Joint 3-Domain RL) | 52.71 | 63.75 | 75.00 | 94.58 | 48.80 | 0.8818 | Cross-team coupling and sample hungry (150K to 180K samples/domain) |
+| MOPD (Multi-Teacher On-Policy Distillation) | 51.46 | 65.31 | 77.89 | 93.84 | 50.40 | **0.9373** | Balanced 0.91 to 0.95 across domains; hits plateau in ~25K IF / ~30K SWE samples |
+
+The original training curves below make the contrast unmistakable: in the middle math panel, green `Cascade RL` turns downward as soon as the SWE stage begins; `Mix-RL` grinds through 150K to 180K samples per domain to approach the ceiling; MOPD uses dense per-token supervision from domain teachers on student-generated rollouts to hit the teacher plateau in 25K to 30K samples.
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/mopd-training-dynamics-fig2.png"
+  alt="Training sample efficiency and forgetting curves on Qwen3-30B-A3B across Instruction Following, Math, and Software Engineering"
+  caption="Across three domains on Qwen3-30B-A3B, Cascade RL suffers visible math regression during the downstream SWE stage and Mix-RL burns 150K to 180K samples per domain, while MOPD reaches each specialist plateau within 25K to 30K samples via dense per-token teacher signals (Source: Ma et al., arXiv:2606.30406v1, Figure 2)."
+  width="95%"
+/>
+
+Trace the lineage from `Llama 3` (six serial post-training rounds, [arXiv:2407.21783v3](https://arxiv.org/abs/2407.21783v3)), `DeepSeek-R1` (four serial stages plus 800K rejection-sampled SFT retraining, [arXiv:2501.12948v2](https://arxiv.org/abs/2501.12948v2)), and `Qwen3` (explicit Thinking Mode Fusion, [arXiv:2505.09388v1](https://arxiv.org/abs/2505.09388v1)) through late-2025 `DeepSeek-V3.2` (six domain specialists plus specialist distillation and mixed RL, [arXiv:2512.02556v1](https://arxiv.org/abs/2512.02556v1)) to 2026's wave of MiMo, GLM-5, DeepSeek-V4, and Kimi K3 on MOPD. Post-training architecture has revolved around one stubborn engineering goal: **cutting the tax of unavoidable serial trunk integration**.
+
+## Ten-Second Back-of-the-Envelope: How Adding Teams Hits the Retrograde Peak
+
+Once the coupling mechanics are clear, the cleanest way to calculate why adding headcount can actually slow an AI lab down is Neil Gunther's **Universal Scalability Law (USL)**, introduced in 1993 and formalized in *Guerrilla Capacity Planning* (2007).
+
+> Note: The numbers below form a stylized reference model to build qualitative intuition for the inflection point. USL assumes fixed total work, symmetric cross-branch interference, and zero cross-task positive transfer; treat these parameters as directional benchmarks rather than audited release metrics from any lab.
+
+Let $$N$$ be the number of parallel R&D pods whose changes must ultimately land in one shared trunk, normalizing a single pod's ($$N=1$$) end-to-end throughput to 1. Relative throughput $$C(N)$$ is:
+
+```math
+C(N) = \frac{N}{1 + \alpha (N - 1) + \beta N (N - 1)}, \qquad N^* = \sqrt{\frac{1 - \alpha}{\beta}}
+```
+
+Every term maps directly to what happens on the floor. The numerator $$N$$ is nominal parallel staffing. In the denominator, $$\alpha (N - 1)$$ captures **serial contention**: waiting for trunk freezes, running full regression gates, and waiting for a fresh checkpoint before re-collecting on-policy rollouts (with $$\beta = 0$$, this collapses to Amdahl's Law, flattening toward $$1/\alpha$$ without ever turning negative). What bends the curve downward is $$\beta N (N - 1)$$, the **pairwise coherency tax**: every pod can break another pod's formatting, tool protocol, or response-length balance, scaling quadratically with team pairs. Whenever $$\beta > 0$$, throughput peaks at $$N^* = \sqrt{(1-\alpha)/\beta}$$; past that peak, extra branches make releases slower.
+
+Plugging in four industry-shaped parameter sets:
+
+| Scenario | Parallel Pods $$N$$ | Serial Contention $$\alpha$$ | Pairwise Clash $$\beta$$ | Effective Throughput $$C(N)$$ | Optimal Peak $$N^*$$ | Per-Pod Yield $$C(N)/N$$ |
+|---|---:|---:|---:|---|---:|---:|
+| **A. Big-Tech Video Scaling** | 10 pods | 12% | 0.1% | $$10 / (1 + 1.08 + 0.09) = \mathbf{4.61\text{x}}$$ | 29.7 pods | 46% |
+| **B. Big-Tech Multi-Pod LLM** | 12 pods | 35% | 2.0% | $$12 / (1 + 3.85 + 2.64) = \mathbf{1.60\text{x}}$$ | **5.7 pods** | 13% |
+| **C. Lean Core / Vertical PPT** | 4 pods | 30% | 0.8% | $$4 / (1 + 0.90 + 0.096) = \mathbf{2.00\text{x}}$$ | 9.4 pods | 50% |
+| **D. MOPD-Decoupled Flagship** | 12 pods | 25% | 0.4% | $$12 / (1 + 2.75 + 0.528) = \mathbf{2.81\text{x}}$$ | 13.7 pods | 23% |
+
+Rows B and C highlight the sharp contrast: at $$\beta = 2.0\%$$, a 12-pod lab drops to 13% per-pod yield and nets **1.60x** throughput, trailing a tight 4-pod core at **2.00x**, because pairwise conflict `2.64` nearly rivals serial queueing `3.85`. Keep the scope honest, though: B and C do not ship the same product. A 4-pod core hits 2.00x only by staying tightly focused on 3 to 4 capability tracks; ask it to ship a 15-domain generalist flagship and it runs straight into the headcount math below. Use the interactive sandbox to toggle presets and drag the mandatory domain floor $$K$$ to see where organizations lock up.
+
+<PatternScalingLab lang="en" />
+
+## Can a Lean Core Break the Bottleneck? The Headcount Math Hitting DeepSeek and Kimi
+
+An obvious organizational counter-proposal follows right from that curve: if parallel merging slows big labs down, why not cut speculative side bets, compress the flagship model core into a unified group of a few dozen researchers, and push data acquisition, annotation ops, and inference clusters into a shared outer platform? Wouldn't that immediately win back merge speed?
+
+**On merge efficiency alone, yes.** Concentrating trunk pattern ownership inside a tight core strips away peer-team tug-of-war over the same checkpoint, while data filtering, sandbox pools, and asynchronous rollout engines carry minimal pattern coupling and work well as shared platforms.
+
+In 2026 flagship reality, however, staying permanently at a few dozen people is breaking down even at the leanest labs in the industry. Look at publicly reported 2026 org snapshots (sourced from media reporting and technical-report acknowledgments, not audited HR filings):
+
+- **DeepSeek**: built V2, V3, and R1 with a famously tight core of ~130 to 160 people and a flat two-layer structure (around 100 core researchers reporting directly to Liang Wenfeng); by V4 acknowledgments, research and engineering contributors expanded to roughly **270 people** (plus ~48 in business and compliance), and post-training grew from V3.2's 6 domain specialists to **10+ specialist teachers plus MOPD**.
+- **Moonshot Kimi**: an April 2026 *Renwu* profile recorded total headcount passing **300**, deliberately kept flat with zero middle managers and co-founders directly overseeing 40 to 50 people each; even so, Kimi K3 still split into **9 domain and reasoning-effort specialists**.
+- **ByteDance Seed**: industry reporting in November 2026 put the org near **1,000 people** across language, vision, speech, agents, robotics, and AI for science, with Reuters reporting a dedicated 10-researcher Alignment and Preparedness team in October 2026.
+- **Anthropic**: an October 2026 workforce report showed junior technical share falling from 21% to 14% since early 2025 (junior technical hiring cut from 27% to 9%), with 20% of employees shifting from writing code directly to supervising multiple Claude instances. Talent density keeps rising, yet total scope keeps pulling headcount upward.
+
+Why do flat labs that openly despise bureaucracy still expand both headcount and specialist branches? Elementary multiplication.
+
+Shunyu Yao's widely read April 2025 essay [The Second Half](https://ysymyth.github.io/The-Second-Half/) nailed the structural shift: once general RL recipes work, competitive advantage moves away from inventing another training algorithm toward **defining tasks, building realistic environments, and designing reliable evaluations**. John Schulman said nearly the same thing in his September 2026 Dwarkesh panel: the last job left for humans is defining the objective and figuring out what we actually want. External labeling vendors can supply GPU racks and textbook QA sets, yet they cannot build domain-specific Docker sandboxes, harden anti-hacking verifiers, debug multi-turn tool protocols, or audit long-tail failure traces.
+
+Run a rough order-of-magnitude check based on common frontline lab staffing (not an audit of one firm; heavy tracks like SWE repos and deep search take more people while smaller tracks can share owners). In 2024, a generalist chat model needed 4 to 5 core tracks; at 2 to 3 researchers per track, twenty people around one table could hold the whole model's behavioral map in their heads. In 2026, a generalist agent flagship covers competition math, algorithmic coding, multi-file SWE repositories, terminal and desktop control, deep web search, frontend UI, long-context memory, multimodal charts and documents, finance and legal workflows, creative writing, and persona/safety alignment. Even with ruthless pruning, mandatory capability count $$K$$ hits **15 to 20 tracks**. Shared container schedulers, eval harnesses, and data pipelines trim per-track overhead, yet every capability still requires dedicated domain experts to maintain task definitions, verifier edge cases, and error triage. Multiply 15 tracks by **2 to 3 senior experts plus 3 to 4 supporting interns and data contractors**, and total R&D plus data support swells to **75 to 105 people** (with **30 to 45** senior core researchers alone).
+
+Plug that back into USL and a generalist flagship imposes a hard floor: $$N \ge K$$ (shared infra lowers per-track support ratios without erasing domain-expert cognitive limits). Once required coverage $$K$$ exceeds the merge inflection peak $$N^*$$, slow integration stops being pure management bloat and becomes an unavoidable tension among coverage $$K$$, **expert autonomy**, and **single-trunk pattern unity**.
+
+<TechGraph
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/small-core-paradox-en.svg"
+  title="THE SMALL-CORE MULTIPLICATION TRAP & TWO 2026 ESCAPE PATHS"
+  caption="As mandatory flagship coverage K expands to 15 to 20 tracks, multiplying 2 to 3 experts plus support staff per track breaks a few-dozen-person core; 2026 splits into lowering merge friction β via MOPD or cutting K back to 1 to 2 via vertical Post-Post-Training (author-drawn from frontline constraints, MOPD, and public Harvey cases)."
+/>
+
+Once that arithmetic is clear, the two winning 2026 playbooks line up cleanly:
+
+- **Path A** (stay in generalist flagships and crush pairwise friction $$\beta$$ algorithmically): accept that 15 tracks spawn a dozen specialist pods, run domain RL in parallel, and merge on student rollouts via prompt-routed MOPD (USL Preset 4: cutting $$\beta$$ from `2.0%` to `0.4%` pushes peak $$N^*$$ from `5.7` to `13.7`). To stay objective, late 2026 is still testing both ends of the pendulum: MiMo, DeepSeek-V4, Kimi K3, Nemotron 3 Ultra, and GLM-5 adopt MOPD, while Thinking Machines' Inkling 2 Small ran a counter-experiment back to joint RL (trading merge overhead for the 38.5%-rollout / 65%-token scheduling skew noted earlier).
+- **Path B** (walk away from generalist flagships and use product scope to slash $$K$$ to 1 or 2): this is **Post-Post-Training**, explored in [Open Post-Training Frontiers 2026](/blog/open-post-training-frontiers-2026). Small teams skip the 15-domain merge debt altogether, take an open post-trained flagship as chassis, and put 2 to 3 experts plus a vertical sandbox onto one high-value domain. Legal AI company Harvey launched Tenet in August 2026 via vertical asynchronous RL on open Kimi K3, nearly doubling baseline full-pass rates on held-out Legal Agent Bench; Mercor and SkyRL specialized Qwen3.5-397B-A17B in September for finance, consulting, and legal expert trajectories. In practice, they outsource the heaviest, most collision-prone multi-domain merging upstream to open-weights labs.
+
+## Why Neither Boundary Vanishes Overnight, and Three Pre-Flight Checks Before Burning GPUs
+
+Collapse both 2026 arcs into one engineering rule: **whenever a task lives in a continuous additive latent space, allows split serving endpoints, and burns massive inference compute, capital and distribution turn it into a hyperscaler battle; whenever a task lives in a discrete coupled policy space sharing one live chat checkpoint, scaling repeatedly hits pattern merging, heterogeneous rollout scheduling, and verifier fidelity.**
+
+Looking into 2027, three hard boundaries decide who keeps an edge and who trips.
+
+### Boundary One: MOPD Loosens Within-Round Locks, Not Same-Origin Alignment or Cross-Round Sync
+
+Seeing MOPD score `0.9373` normalized on `Qwen3-30B-A3B` and match or beat specialist teachers across most metrics on the 309B (15B active) `MiMo-V2-Flash` ([arXiv:2601.02780v2](https://arxiv.org/abs/2601.02780v2)) deployment (only two minor dips in MOPD Table 3: `-2.2` on IFBench, `-0.8` on SWE-Bench Verified) makes it tempting to declare the serial lock dead.
+
+Section 4.4.2 of the MOPD paper draws the real boundary cleanly. Keeping everything else fixed, the authors swapped the same-origin 30B math RL teacher for a far stronger external teacher, `Qwen3-235B-A22B` (nearly 8x the parameters). Performance did not climb; it collapsed. Initial per-token reverse KL jumped roughly **5x** (from `~0.04` same-origin to `~0.19`). The policy-gradient variant fell to **51.56%** on AIME26 (below the `54.48%` SFT baseline), dragging normalized score from `0.9373` to **0.6003**. The Top-k distillation variant diverged around step 18, cratering to **0.94%** on AIME25, **0.42%** on AIME26, and **-1.1898** normalized.
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/mopd-same-origin-fig3.png"
+  alt="Accuracy, KL divergence, and policy entropy comparison in MOPD math domain between same-origin 30B teacher and stronger external 235B teacher"
+  caption="Even with 2026 MOPD, swapping a same-origin RL teacher for the much stronger yet out-of-distribution Qwen3-235B-A22B (dashed line) spikes initial KL roughly 5x, drains entropy under policy gradients, and causes Top-k distillation to diverge completely near step 18 (Source: Ma et al., arXiv:2606.30406v1, Figure 3)."
+  width="95%"
+/>
+
+An April 2026 study from Tsinghua and ModelBest, `Rethinking On-Policy Distillation` ([arXiv:2604.13016v2](https://arxiv.org/abs/2604.13016v2)), confirmed the mechanism independently: condition number one for OPD to work is that **student and teacher must share compatible thinking patterns**. Even when MOPD parallelizes a dozen domain teachers inside one generation, every teacher still has to fork from the **same frozen Stage-1 SFT trunk**. Furthermore, as MOPD Table 5 shows across iterations (Iter 1 `0.937` → retrain Iter 2 teachers `1.030` → Iter 2 MOPD `0.986`), **cross-generation evolution still snaps back to serial trunk locks**. Add three practical systems taxes on top: cluster VRAM and network bandwidth to host $$K$$ (10 to 15) large teacher replicas for asynchronous prefill, mode-collapse risk from reverse KL narrowing output diversity, and routing ambiguity on compositional cross-domain prompts (such as "read a chart, write code, and return strict JSON"). Big-lab merge throughput is rising, yet the serial lock only grew thinner rather than disappearing.
+
+### Boundary Two: Without Trustworthy Verifiers, Fast Small Teams Overfit Faster
+
+In July 2025, Jason Wei laid out five conditions in [Asymmetry of verification and verifier's law](https://www.jasonwei.net/blog/asymmetry-of-verification-and-verifiers-law): objective truth, fast verification in seconds, scalability, low noise, and rankability. Math and unit-tested code check all five boxes, which is why RL saturated them first. Production agents face messy, delayed, gameable tasks. Anthropic's January 2026 engineering guide [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) draws a crisp line between `pass@k` (peak capability of succeeding once) and `pass^k` (reliability of passing $$k$$ runs in a row), stressing that engineers must keep reading raw agent transcripts to catch false positives slipping past graders. OpenAI Chief Research Officer Mark Chen made a complementary point in a November 2026 a16z interview: research taste is judging which ideas stay general and compose cleanly with other ideas. For a lean team with leaky verifiers and unread logs, cutting iteration cycles down to a week just overfits into fake benchmark gains faster. And as RL takes over post-training compute budgets, Air Street Capital's Nathan Benaich noted on X in November 2026 that the window for building cheap post-training startups has narrowed markedly.
+
+### Boundary Three: Where Video Startups Still Have Room (Not Dense Generalist Bases)
+
+Saying small video startups have zero shot is strictly true only for training dense generalist quality bases from scratch. Two real late-2026 counterexamples belong in the ledger. One is **Sand.ai's MAGI line**, progressing from open autoregressive video base `MAGI-1` ([arXiv:2505.13211v1](https://arxiv.org/abs/2505.13211v1)) to November 2026's `MAGI-2`, which a Morgan Stanley note flagged for topping Artificial Analysis image-to-video quality ahead of Seedance 2.5 at roughly one-seventh the per-minute price; yet the same note immediately cautioned that Sand.ai still needed around $200 million in backing with compute-partner equity, and compute caps limit how long it can wage a price war. The second, more pragmatic path is the one Runway, Luma, and Pika are already taking: **stop defending a single proprietary rendering engine and own NLE integrations, multi-model orchestration, character anchoring, and enterprise IP-safe workflows**. Compute moats defend the rendering engine; they do not automatically lock up the director's workbench.
+
+### Before Burning GPUs: Architecture Split and Three Low-Cost Pre-Flight Checks
+
+Before committing GPU budgets and hiring plans to an AI track, sort the work into two buckets:
+
+<Comparison
+  left={ {
+    title: "Parallel Throughput & Split Endpoints",
+    items: [
+      "Generalist video bases: hundred-million-clip filtering plus compute and distribution amortization decide outcomes",
+      "Single-modality tasks isolated by product entry point (such as separate text-to-video and image-to-video post-training)",
+      "Pattern-free shared infrastructure: raw data acquisition, sandbox clusters, and asynchronous rollout inference engines"
+    ]
+  } }
+  right={ {
+    title: "Direct Exposure to Pattern Merge Coupling",
+    items: [
+      "Generalist flagship LLM and agent trunks (K reaching 15 to 20 tracks, requiring MOPD or carefully balanced joint RL)",
+      "High-value vertical specialization (cutting K back to 1 or 2 via Post-Post-Training on open post-trained models)",
+      "Single-thread interactive products switching seamlessly among deep reasoning, tool schemas, and persona boundaries"
+    ]
+  } }
+  leftLabel="Throughput-Led"
+  rightLabel="Policy-Coupled"
+/>
+
+If your product lands on the right, run three low-cost pre-flight checks before launching full-cluster multi-domain merges:
+
+<Steps>
+  <StepItem title="Automate a deterministic sample-level 1-to-0 forgetting gate">
+    Before any branch lands in the trunk, lock temperature at 0 or fix random seeds and diff old vs. new outputs automatically across 200 to 500 sentinel prompts covering strict schemas, JSON tool calls, multiple-choice formatting, and safety refusals. Block the merge automatically if programmatic schema breakage crosses your threshold (for example, over 1%) or single-domain 1-to-0 flips exceed budget, routing only flagged diff transcripts to engineers so human spot-checking never recreates a serial queue.
+  </StepItem>
+  <StepItem title="Verify tokenizer match and probe sequence-mean per-token KL before OPD">
+    Per-token reverse KL strictly requires identical tokenizers between student and teachers, plus VRAM headroom to host frozen teacher prefills asynchronously. Run a lightweight probe over a few hundred validation prompts (student rollout plus teacher forward pass) to inspect sequence-mean per-token reverse KL rather than isolated spikes, verifying it sits in a stable same-origin band (in MOPD math, ~0.04 same-origin vs. ~0.19 out-of-distribution; safe thresholds shift by domain and temperature). If initial KL spikes, align thinking patterns with a small same-origin warm-start first rather than forcing OPD.
+  </StepItem>
+  <StepItem title="Audit endpoint splitting at kickoff, weighing KV continuity against routing error">
+    Every extra capability track $$K$$ folded into the trunk raises the pairwise merge tax. Whenever a workflow runs behind a dedicated entry point or asynchronous sub-agent tool where switching weights does not break user-facing KV cache or conversational flow, spin it out as an independent endpoint or routed specialist (mirroring video's split between text-to-video and image-to-video). Reserve the flagship trunk strictly for behaviors that must switch inside one turn, while budgeting explicitly for router misclassifications and multi-endpoint VRAM fragmentation.
+  </StepItem>
+</Steps>
+
+## References and Figure Sources
+
+- Wenhan Ma, Jianyu Wei, Liang Zhao, et al. (Peking University & LLM Core, Xiaomi), *MOPD: Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training*, [arXiv:2606.30406v1](https://arxiv.org/abs/2606.30406v1) (2026-06-29, preprint). Source for Tables 2 to 5 and Figures 2 and 3.
+- Seoirse Murray, Allison Qi, Timothy Qian, John Schulman, Collin Burns, Sara Price, *Chunky Post-Training: Data Driven Failures of Generalization*, [arXiv:2602.05910v1](https://arxiv.org/abs/2602.05910v1) (2026-02-05, preprint).
+- Jackson Harmon, Andreas Hochlehnert, Matthias Bethge, Ameya Prabhu (University of Tübingen), *Mapping Post-Training Forgetting in Language Models at Scale*, [arXiv:2510.17776v1](https://arxiv.org/abs/2510.17776v1) (2025-10-20, preprint). Source for code-reasoning format override cases and Figure 8.
+- Mao-Lin Luo, Zhe-Xu Wang, Zi-Hao Zhou, et al. (Southeast University et al.), *RL Forgets! Towards Continual Policy Optimization*, [arXiv:2607.04364v4](https://arxiv.org/abs/2607.04364v4) (2026-07-05, v4 2026-11-05, preprint). Source for MRCL continual RL Table 3 and Figure 2.
+- ByteDance Seed, *Seaweed-7B: Cost-Effective Training of Video Generation Foundation Model*, [arXiv:2504.08685v2](https://arxiv.org/abs/2504.08685v2) (2025-04-11, v2 2025-05-05, preprint). Source for 665K H100 hours, 100M-clip filtering stats, independent task post-training, and Figure 2.
+- Yaxuan Li et al., *Rethinking On-Policy Distillation of Large Language Models: Phenomenology, Mechanism, and Recipe*, [arXiv:2604.13016v2](https://arxiv.org/abs/2604.13016v2) (2026-04-14, preprint).
+- Boxin Wang et al. (NVIDIA), *Nemotron-Cascade: Scaling Cascaded Reinforcement Learning for General-Purpose Reasoning Models*, [arXiv:2512.13607v2](https://arxiv.org/abs/2512.13607v2) (2025-12-15, preprint).
+- Haoqing Wang et al., *To Mix or To Merge: Toward Multi-Domain Reinforcement Learning for Large Language Models*, [arXiv:2602.12566v4](https://arxiv.org/abs/2602.12566v4) (2026-02-13, preprint); Kejian Zhu et al., *SFT Conflicts, RL Coexists*, [arXiv:2608.03573v2](https://arxiv.org/abs/2608.03573v2) (2026-08-04, preprint); *Enough is as good as a feast*, [arXiv:2607.22039v1](https://arxiv.org/abs/2607.22039v1) (2026-07-24, preprint).
+- Shunyu Yao, *The Second Half*, [ysymyth.github.io/The-Second-Half](https://ysymyth.github.io/The-Second-Half/) (2025-04-10); Jason Wei, *Asymmetry of verification and verifier's law*, [jasonwei.net](https://www.jasonwei.net/blog/asymmetry-of-verification-and-verifiers-law) (2025-07-15); Anthropic Engineering, *Demystifying evals for AI agents*, [anthropic.com](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) (2026-01-09).
+- DeepSeek-AI, *DeepSeek-R1* ([arXiv:2501.12948v2](https://arxiv.org/abs/2501.12948v2)) & *DeepSeek-V3.2* ([arXiv:2512.02556v1](https://arxiv.org/abs/2512.02556v1)); Qwen Team, *Qwen3 Technical Report* ([arXiv:2505.09388v1](https://arxiv.org/abs/2505.09388v1)); Xiaomi MiMo Core Team, *MiMo-V2-Flash* ([arXiv:2601.02780v2](https://arxiv.org/abs/2601.02780v2)); Meta Llama Team, *The Llama 3 Herd of Models* ([arXiv:2407.21783v3](https://arxiv.org/abs/2407.21783v3)).
+- Meta Movie Gen Team, *Movie Gen* ([arXiv:2410.13720v2](https://arxiv.org/abs/2410.13720v2)); Team Wan, *Wan* ([arXiv:2503.20314v2](https://arxiv.org/abs/2503.20314v2)); Sand.ai, *MAGI-1* ([arXiv:2505.13211v1](https://arxiv.org/abs/2505.13211v1)).
+- TechCrunch (via WSJ), *Why OpenAI really shut down Sora* ([techcrunch.com](https://techcrunch.com/2026/03/29/why-openai-really-shut-down-sora/), 2026-03-29); Sergio Paniego (Hugging Face), *MOPD in TRL* ([huggingface.co](https://huggingface.co/blog/sergiopaniego/mopd-trl), 2026-11-03); Neil J. Gunther, *Guerrilla Capacity Planning*, Springer (2007; USL introduced 1993).

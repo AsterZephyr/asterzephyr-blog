@@ -1,0 +1,549 @@
+---
+interface Props {
+  lang?: 'zh' | 'en';
+}
+
+const { lang = 'zh' } = Astro.props;
+const isZh = lang === 'zh';
+
+const copy = isZh
+  ? {
+      eyebrow: '交互式规模沙盘 · 通用扩展定律（USL）教学模型',
+      title: '并行扩规模什么时候开始变慢？看合版冲突与方向下限',
+      subtitle: '切换四类研发场景或拖动滑块，观察串行争用 α、跨组 Pattern 冲突 β 与强制能力方向数 K 如何决定最优团队规模 N*。',
+      note: '注：本沙盘基于 Neil Gunther 通用扩展定律 C(N) = N / [1 + α(N-1) + βN(N-1)] 构造，用于演示定性拐点与参数敏感度，数值为教学假设，非单一实验室的审计数据。',
+      presets: [
+        { id: 'video', label: '视频生成大厂扩规模', vals: [10, 12, 0.1, 3] },
+        { id: 'llm-big', label: '语言 / Agent 大厂多组合版', vals: [12, 35, 2.0, 15] },
+        { id: 'llm-lean', label: '精干小核 / 垂类二次特化', vals: [4, 30, 0.8, 3] },
+        { id: 'llm-mopd', label: 'MOPD 并行解耦旗舰', vals: [12, 25, 0.4, 15] },
+      ],
+      sliders: [
+        { id: 'n', label: '并行研发分支 / 团队规模 N', min: 1, max: 20, step: 1, val: 12, unit: '组' },
+        { id: 'a', label: '串行争用占比 α（等主干锁版）', min: 5, max: 65, step: 5, val: 35, unit: '%' },
+        { id: 'b', label: '跨组 Pattern 冲突 β（两两摩擦）', min: 0, max: 3.0, step: 0.1, val: 2.0, unit: '%' },
+        { id: 'k', label: '旗舰必填能力方向下限 K', min: 1, max: 20, step: 1, val: 15, unit: '个' },
+      ],
+      kpis: {
+        cap: '有效端到端迭代吞吐 C(N)',
+        peak: '当前参数最优规模 N*',
+        eff: '单组边际效率 C(N) / N',
+      },
+      legendActual: '含合版冲突的实际吞吐 C(N)',
+      legendAmdahl: '零冲突 Amdahl 上限 (β=0)',
+      legendK: '能力方向下限 K',
+      axisX: '并行团队 / 能力分支数 N',
+      axisY: '相对吞吐 C(N)',
+      verdictOk: '仍在正向扩增区间，扩充并行团队与卡数仍能换来端到端加速。',
+      verdictOver: '当前规模 N 已越过拐点 N*，继续加人加分支进入负加速区间，吞吐反而不如更小的团队。',
+      verdictTrap: '触发小核死结：旗舰必须覆盖的 K 个方向已经大于拐点 N*，单靠裁人缩核无法同时保住全能覆盖与合版效率。',
+    }
+  : {
+      eyebrow: 'INTERACTIVE SCALING LAB · UNIVERSAL SCALABILITY LAW (USL)',
+      title: 'When Does Scaling Up Slow You Down? Merge Coherency vs. Domain Floor',
+      subtitle: 'Pick a preset or move the sliders to see how serial contention α, pairwise pattern coherency β, and mandatory domain count K set the optimal team peak N*.',
+      note: 'Note: Built on Neil Gunther\'s Universal Scalability Law C(N) = N / [1 + α(N-1) + βN(N-1)] as an illustrative teaching model to show qualitative inflection points, not audited metrics from any single lab.',
+      presets: [
+        { id: 'video', label: 'Big-Tech Video Scaling', vals: [10, 12, 0.1, 3] },
+        { id: 'llm-big', label: 'Big-Tech Multi-Pod LLM', vals: [12, 35, 2.0, 15] },
+        { id: 'llm-lean', label: 'Lean Core / Vertical PPT', vals: [4, 30, 0.8, 3] },
+        { id: 'llm-mopd', label: 'MOPD-Decoupled Flagship', vals: [12, 25, 0.4, 15] },
+      ],
+      sliders: [
+        { id: 'n', label: 'Parallel R&D Pods / Branches N', min: 1, max: 20, step: 1, val: 12, unit: 'x' },
+        { id: 'a', label: 'Serial Contention α (Trunk Lock)', min: 5, max: 65, step: 5, val: 35, unit: '%' },
+        { id: 'b', label: 'Pattern Coherency β (Pairwise Clash)', min: 0, max: 3.0, step: 0.1, val: 2.0, unit: '%' },
+        { id: 'k', label: 'Mandatory Domain Floor K', min: 1, max: 20, step: 1, val: 15, unit: '' },
+      ],
+      kpis: {
+        cap: 'Effective Iteration Throughput C(N)',
+        peak: 'Optimal Scale Peak N*',
+        eff: 'Per-Pod Scaling Yield C(N) / N',
+      },
+      legendActual: 'Actual throughput C(N)',
+      legendAmdahl: 'Zero-clash Amdahl limit (β=0)',
+      legendK: 'Domain floor K',
+      axisX: 'Parallel Pods / Branches N',
+      axisY: 'Relative Throughput C(N)',
+      verdictOk: 'Still in the positive scaling region: adding parallel pods and GPUs continues to accelerate end-to-end releases.',
+      verdictOver: 'Past the retrograde peak N*: adding more parallel branches now reduces net throughput below a smaller team.',
+      verdictTrap: 'Small-core trap active: mandatory domain floor K exceeds N*, so shrinking headcount alone cannot preserve both full coverage and merge speed.',
+    };
+
+// SSR pre-compute default state (Preset 2: Big-Tech Multi-Pod LLM: N=12, α=35%, β=2.0%, K=15)
+const initN = 12;
+const initA = 0.35;
+const initB = 0.02;
+const initK = 15;
+
+function usl(n: number, a: number, b: number) {
+  return n / (1 + a * (n - 1) + b * n * (n - 1));
+}
+function amdahl(n: number, a: number) {
+  return n / (1 + a * (n - 1));
+}
+
+const initCap = usl(initN, initA, initB);
+const initPeak = Math.sqrt((1 - initA) / initB);
+const initPeakCap = usl(initPeak, initA, initB);
+const initEff = (initCap / initN) * 100;
+
+const x0 = 46;
+const x1 = 526;
+const y0 = 166;
+const y1 = 24;
+const maxY = 3.2;
+const mapX = (n: number) => x0 + ((n - 1) / 19) * (x1 - x0);
+const mapY = (v: number) => y0 - (Math.min(maxY, v) / maxY) * (y0 - y1);
+
+const ssrActualPts: string[] = [];
+const ssrIdealPts: string[] = [];
+for (let i = 1; i <= 20; i++) {
+  ssrActualPts.push(`${i === 1 ? 'M' : 'L'} ${mapX(i).toFixed(1)} ${mapY(usl(i, initA, initB)).toFixed(1)}`);
+  ssrIdealPts.push(`${i === 1 ? 'M' : 'L'} ${mapX(i).toFixed(1)} ${mapY(amdahl(i, initA)).toFixed(1)}`);
+}
+const ssrActualPath = ssrActualPts.join(' ');
+const ssrIdealPath = ssrIdealPts.join(' ');
+const ssrCurX = mapX(initN).toFixed(1);
+const ssrCurY = mapY(initCap).toFixed(1);
+const ssrOptX = mapX(initPeak).toFixed(1);
+const ssrOptY = mapY(initPeakCap).toFixed(1);
+const ssrKX = mapX(initK).toFixed(1);
+
+const payload = JSON.stringify(copy);
+---
+
+<section class="ps-lab not-prose" data-widget="pattern-scaling-lab" data-payload={payload}>
+  <header class="ps-head">
+    <p class="ps-eyebrow">{copy.eyebrow}</p>
+    <h4 class="ps-title">{copy.title}</h4>
+    <p class="ps-subtitle">{copy.subtitle}</p>
+  </header>
+
+  <div class="ps-presets" role="group" aria-label="Scenario presets">
+    {copy.presets.map((p, idx) => (
+      <button
+        type="button"
+        class:list={['ps-preset', idx === 1 && 'is-active']}
+        data-preset-idx={idx}
+      >
+        {p.label}
+      </button>
+    ))}
+  </div>
+
+  <div class="ps-grid">
+    <div class="ps-controls">
+      {copy.sliders.map((s) => (
+        <label class="ps-slider-row">
+          <div class="ps-slider-meta">
+            <span>{s.label}</span>
+            <strong class="ps-slider-val" data-val={s.id}>
+              {s.id === 'b' ? s.val.toFixed(1) : s.val}{s.unit}
+            </strong>
+          </div>
+          <input
+            type="range"
+            min={s.min}
+            max={s.max}
+            step={s.step}
+            value={s.val}
+            data-input={s.id}
+          />
+        </label>
+      ))}
+    </div>
+
+    <div class="ps-output">
+      <div class="ps-kpi-grid">
+        <div class="ps-kpi is-accent">
+          <span class="ps-kpi-label">{copy.kpis.cap}</span>
+          <strong class="ps-kpi-num" data-kpi-cap>{initCap.toFixed(2)}x</strong>
+        </div>
+        <div class="ps-kpi">
+          <span class="ps-kpi-label">{copy.kpis.peak}</span>
+          <strong class="ps-kpi-num" data-kpi-peak>{initPeak.toFixed(1)}</strong>
+        </div>
+        <div class="ps-kpi">
+          <span class="ps-kpi-label">{copy.kpis.eff}</span>
+          <strong class="ps-kpi-num" data-kpi-eff>{initEff.toFixed(0)}%</strong>
+        </div>
+      </div>
+
+      <div class="ps-chart-box">
+        <svg viewBox="0 0 560 198" width="100%" height="auto" role="img" aria-label={copy.title}>
+          <line x1="46" y1="166" x2="526" y2="166" stroke="#b9ad99" stroke-width="1.2" />
+          <line x1="46" y1="24" x2="46" y2="166" stroke="#b9ad99" stroke-width="1.2" />
+
+          <line
+            data-k-line
+            x1={ssrKX}
+            y1="24"
+            x2={ssrKX}
+            y2="166"
+            stroke="#c48a3a"
+            stroke-width="1.5"
+            stroke-dasharray="5 3"
+          />
+
+          <path data-path-ideal d={ssrIdealPath} fill="none" stroke="#9e9381" stroke-width="1.4" stroke-dasharray="4 4" />
+          <path data-path-actual d={ssrActualPath} fill="none" stroke="#2f6b9a" stroke-width="2.5" />
+
+          <circle data-pt-opt cx={ssrOptX} cy={ssrOptY} r="4.8" fill="#3c8a60" stroke="#ffffff" stroke-width="1.6" />
+          <circle data-pt-cur cx={ssrCurX} cy={ssrCurY} r="5.8" fill="#b94a34" stroke="#ffffff" stroke-width="1.8" />
+
+          <g data-axis-ticks font-size="10.5" fill="#6b6356">
+            <text x="46" y="180" text-anchor="middle">1</text>
+            <text x="147.1" y="180" text-anchor="middle">5</text>
+            <text x="273.4" y="180" text-anchor="middle">10</text>
+            <text x="399.7" y="180" text-anchor="middle">15</text>
+            <text x="526" y="180" text-anchor="middle">20</text>
+            <text x="40" y="169" text-anchor="end">0.0x</text>
+            <text x="40" y="98" text-anchor="end">1.6x</text>
+            <text x="40" y="28" text-anchor="end">3.2x</text>
+          </g>
+
+          <text x="286" y="194" text-anchor="middle" font-size="11" fill="#5f584d">{copy.axisX}</text>
+          <text x="13" y="96" text-anchor="middle" font-size="11" fill="#5f584d" transform="rotate(-90 13 96)">{copy.axisY}</text>
+
+          <g font-size="10.5" fill="#3d372f">
+            <line x1="295" y1="15" x2="313" y2="15" stroke="#2f6b9a" stroke-width="2.5" />
+            <text x="318" y="19">{copy.legendActual}</text>
+            <line x1="295" y1="31" x2="313" y2="31" stroke="#9e9381" stroke-width="1.4" stroke-dasharray="4 4" />
+            <text x="318" y="35" fill="#6b6356">{copy.legendAmdahl}</text>
+            <line x1="295" y1="47" x2="313" y2="47" stroke="#c48a3a" stroke-width="1.5" stroke-dasharray="5 3" />
+            <text x="318" y="51" fill="#86663b">{copy.legendK}</text>
+          </g>
+        </svg>
+      </div>
+
+      <p class="ps-verdict is-warn" data-verdict>{copy.verdictTrap}</p>
+    </div>
+  </div>
+
+  <p class="ps-note">{copy.note}</p>
+</section>
+
+<script is:inline>
+  (() => {
+    function initPatternScalingLabs() {
+      const roots = document.querySelectorAll('[data-widget="pattern-scaling-lab"]');
+      roots.forEach((root) => {
+        if (root.dataset.bound === '1') return;
+        root.dataset.bound = '1';
+        const data = JSON.parse(root.dataset.payload || '{}');
+
+        const inN = root.querySelector('[data-input="n"]');
+        const inA = root.querySelector('[data-input="a"]');
+        const inB = root.querySelector('[data-input="b"]');
+        const inK = root.querySelector('[data-input="k"]');
+        const valN = root.querySelector('[data-val="n"]');
+        const valA = root.querySelector('[data-val="a"]');
+        const valB = root.querySelector('[data-val="b"]');
+        const valK = root.querySelector('[data-val="k"]');
+
+        const kpiCap = root.querySelector('[data-kpi-cap]');
+        const kpiPeak = root.querySelector('[data-kpi-peak]');
+        const kpiEff = root.querySelector('[data-kpi-eff]');
+        const verdictEl = root.querySelector('[data-verdict]');
+        const pathActual = root.querySelector('[data-path-actual]');
+        const pathIdeal = root.querySelector('[data-path-ideal]');
+        const ptOpt = root.querySelector('[data-pt-opt]');
+        const ptCur = root.querySelector('[data-pt-cur]');
+        const kLine = root.querySelector('[data-k-line]');
+        const axisTicks = root.querySelector('[data-axis-ticks]');
+        const presetBtns = root.querySelectorAll('[data-preset-idx]');
+
+        const uN = data.sliders[0].unit;
+        const uA = data.sliders[1].unit;
+        const uB = data.sliders[2].unit;
+        const uK = data.sliders[3].unit;
+
+        function calcUsl(n, a, b) {
+          return n / (1 + a * (n - 1) + b * n * (n - 1));
+        }
+        function calcAmdahl(n, a) {
+          return n / (1 + a * (n - 1));
+        }
+
+        function render() {
+          const N = Number(inN.value);
+          const aPct = Number(inA.value);
+          const bPct = Number(inB.value);
+          const K = Number(inK.value);
+          const a = aPct / 100;
+          const b = bPct / 100;
+
+          valN.textContent = N + uN;
+          valA.textContent = aPct + uA;
+          valB.textContent = bPct.toFixed(1) + uB;
+          valK.textContent = K + uK;
+
+          const curCap = calcUsl(N, a, b);
+          const eff = (curCap / N) * 100;
+          const peakN = b > 0 ? Math.sqrt((1 - a) / b) : 99;
+          const clampedPeak = Math.min(20, Math.max(1, peakN));
+          const peakCap = calcUsl(clampedPeak, a, b);
+
+          kpiCap.textContent = curCap.toFixed(2) + 'x';
+          kpiPeak.textContent = b === 0 ? '>20' : (peakN > 20 ? peakN.toFixed(1) + ' (>20)' : peakN.toFixed(1));
+          kpiEff.textContent = eff.toFixed(0) + '%';
+
+          let maxY = 2.0;
+          for (let i = 1; i <= 20; i++) {
+            const iv = calcAmdahl(i, a);
+            if (iv > maxY) maxY = iv;
+          }
+          maxY = Math.ceil(maxY * 1.12 * 10) / 10;
+
+          const x0 = 46, x1 = 526, y0 = 166, y1 = 24;
+          const mapX = (n) => x0 + ((n - 1) / 19) * (x1 - x0);
+          const mapY = (v) => y0 - (v / maxY) * (y0 - y1);
+
+          let dAct = '';
+          let dIdl = '';
+          for (let i = 1; i <= 20; i++) {
+            const px = mapX(i).toFixed(1);
+            dAct += (i === 1 ? 'M ' : ' L ') + px + ' ' + mapY(calcUsl(i, a, b)).toFixed(1);
+            dIdl += (i === 1 ? 'M ' : ' L ') + px + ' ' + mapY(calcAmdahl(i, a)).toFixed(1);
+          }
+          pathActual.setAttribute('d', dAct);
+          pathIdeal.setAttribute('d', dIdl);
+
+          ptCur.setAttribute('cx', mapX(N).toFixed(1));
+          ptCur.setAttribute('cy', mapY(curCap).toFixed(1));
+          ptOpt.setAttribute('cx', mapX(clampedPeak).toFixed(1));
+          ptOpt.setAttribute('cy', mapY(peakCap).toFixed(1));
+
+          const kx = mapX(K).toFixed(1);
+          kLine.setAttribute('x1', kx);
+          kLine.setAttribute('x2', kx);
+
+          axisTicks.innerHTML = '';
+          [1, 5, 10, 15, 20].forEach((t) => {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            el.setAttribute('x', mapX(t).toFixed(1));
+            el.setAttribute('y', '180');
+            el.setAttribute('text-anchor', 'middle');
+            el.textContent = String(t);
+            axisTicks.appendChild(el);
+          });
+          [0, maxY / 2, maxY].forEach((yv) => {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            el.setAttribute('x', '40');
+            el.setAttribute('y', (mapY(yv) + 3).toFixed(1));
+            el.setAttribute('text-anchor', 'end');
+            el.textContent = yv.toFixed(1) + 'x';
+            axisTicks.appendChild(el);
+          });
+
+          const isTrap = b > 0 && K > peakN;
+          const isOver = b > 0 && N > peakN;
+          if (isTrap) {
+            verdictEl.textContent = data.verdictTrap;
+            verdictEl.className = 'ps-verdict is-warn';
+          } else if (isOver) {
+            verdictEl.textContent = data.verdictOver;
+            verdictEl.className = 'ps-verdict is-warn';
+          } else {
+            verdictEl.textContent = data.verdictOk;
+            verdictEl.className = 'ps-verdict is-good';
+          }
+        }
+
+        presetBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.presetIdx);
+            const p = data.presets[idx];
+            if (!p) return;
+            presetBtns.forEach((b) => b.classList.remove('is-active'));
+            btn.classList.add('is-active');
+            inN.value = String(p.vals[0]);
+            inA.value = String(p.vals[1]);
+            inB.value = String(p.vals[2]);
+            inK.value = String(p.vals[3]);
+            render();
+          });
+        });
+
+        [inN, inA, inB, inK].forEach((inp) => {
+          inp.addEventListener('input', () => {
+            presetBtns.forEach((b) => b.classList.remove('is-active'));
+            render();
+          });
+        });
+
+        render();
+      });
+    }
+
+    initPatternScalingLabs();
+    document.addEventListener('astro:after-swap', initPatternScalingLabs);
+    document.addEventListener('languagechange', initPatternScalingLabs);
+  })();
+</script>
+
+<style>
+  .ps-lab {
+    margin: 2rem 0;
+    padding: 1.35rem 1.4rem;
+    border: 1px solid #e2dacb;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #fcfaf5 0%, #f7f3ea 100%);
+    color: #2b2722;
+  }
+  .ps-head {
+    margin-bottom: 0.9rem;
+  }
+  .ps-eyebrow {
+    margin: 0 0 0.25rem;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #8a6b3d;
+    font-weight: 600;
+  }
+  .ps-title {
+    margin: 0 0 0.3rem;
+    font-size: 1.1rem;
+    line-height: 1.35;
+    color: #1f1b16;
+  }
+  .ps-subtitle {
+    margin: 0;
+    font-size: 0.86rem;
+    color: #5f584d;
+    max-width: 46rem;
+  }
+  .ps-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1rem;
+  }
+  .ps-preset {
+    padding: 0.4rem 0.78rem;
+    border: 1px solid #d9cfbe;
+    border-radius: 999px;
+    background: #fffdf9;
+    color: #534c42;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .ps-preset:hover {
+    border-color: #86663b;
+    color: #1f1b16;
+  }
+  .ps-preset.is-active {
+    background: #86663b;
+    border-color: #86663b;
+    color: #ffffff;
+  }
+  .ps-grid {
+    display: grid;
+    grid-template-columns: 265px 1fr;
+    gap: 1.1rem;
+    align-items: start;
+  }
+  @media (max-width: 740px) {
+    .ps-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .ps-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 0.95rem 1rem;
+    border-radius: 10px;
+    border: 1px solid #e4dccb;
+    background: #fffdf9;
+  }
+  .ps-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.82rem;
+    color: #464037;
+  }
+  .ps-slider-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+  .ps-slider-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #86663b;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+  .ps-slider-row input[type="range"] {
+    width: 100%;
+    accent-color: #86663b;
+    cursor: pointer;
+  }
+  .ps-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.65rem;
+    margin-bottom: 0.75rem;
+  }
+  @media (max-width: 520px) {
+    .ps-kpi-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .ps-kpi {
+    padding: 0.65rem 0.8rem;
+    border-radius: 10px;
+    border: 1px solid #e4dccb;
+    background: #fffdf9;
+  }
+  .ps-kpi.is-accent {
+    border-color: #c8a26a;
+    background: #fff8eb;
+  }
+  .ps-kpi-label {
+    display: block;
+    font-size: 0.74rem;
+    color: #6b6356;
+    margin-bottom: 0.18rem;
+  }
+  .ps-kpi-num {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 1.18rem;
+    color: #1f1b16;
+  }
+  .ps-chart-box {
+    border: 1px solid #e4dccb;
+    border-radius: 10px;
+    background: #fffdf9;
+    padding: 0.65rem 0.75rem 0.45rem;
+  }
+  .ps-verdict {
+    margin: 0.75rem 0 0;
+    padding: 0.65rem 0.85rem;
+    border-radius: 8px;
+    font-size: 0.83rem;
+    line-height: 1.5;
+  }
+  .ps-verdict.is-warn {
+    background: #fdf2ef;
+    border: 1px solid #e4b5a9;
+    color: #8f2d1c;
+  }
+  .ps-verdict.is-good {
+    background: #edf7f1;
+    border: 1px solid #b3dac4;
+    color: #1d5437;
+  }
+  .ps-note {
+    margin: 0.85rem 0 0;
+    font-size: 0.76rem;
+    color: #776f62;
+    line-height: 1.45;
+  }
+</style>

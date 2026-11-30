@@ -244,5 +244,17 @@
     "target": "/images/posts/ai-hype-cycles-cost-migration-2020-2026/scarcity-migration-map-v2-en.svg",
     "sourceHash": "9b684c222b5724000c265fa04122616830ff01d2deca6084e66fb93ad2dc72dd",
     "targetHash": "dc0110c3e5c06eadc6e8cf786e83d4679896ae75c5b7e1aed31eb97fce4932d0"
+  },
+  {
+    "source": "/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/pipeline-parallel-vs-serial.svg",
+    "target": "/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/pipeline-parallel-vs-serial-en.svg",
+    "sourceHash": "dbdf9be8f9b8af982daa14d7b45f85477d2376a3489cf17dc366220abd872a0a",
+    "targetHash": "198236604a21d1cda14d7f62b824b767ef76f5b1e763653ca7e08dc611920059"
+  },
+  {
+    "source": "/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/small-core-paradox.svg",
+    "target": "/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/small-core-paradox-en.svg",
+    "sourceHash": "5ab351085ee5c6999487657f8235df2ec876f906af99df701cfe987e5280f1d3",
+    "targetHash": "bee08a2a95916c9c0e91ce6bcd901362746a9acb641baf07fd203c77bba882b3"
   }
 ]

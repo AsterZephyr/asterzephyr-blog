@@ -1,0 +1,267 @@
+---
+title: "两种 AI 扩展边界：算力能堆出视频，为什么堆不出 Agent"
+date: 2026-11-29
+tags: [AI 与机器学习]
+summary: "同样是买卡堆数据，2026 年的视频生成迅速收敛到平台巨头的算力与生态硬仗，甚至逼退了 OpenAI Sora 与 xAI 视频组；而语言与 Agent 后训练里，十倍人力与卡数却反复卡在 Pattern 合版、异构 rollout 拖尾与验证器保真度上。结合 2025 到 2026 年十余篇一手论文与一线研究者公开讨论，拆清这两条截然不同的扩展边界，以及连精干小核也绕不开的方向乘法约束。"
+draft: false
+---
+
+import Callout from '../../components/blog/Callout.astro'
+import Figure from '../../components/blog/Figure.astro'
+import TechGraph from '../../components/blog/TechGraph.astro'
+import Comparison from '../../components/blog/Comparison.astro'
+import Steps from '../../components/blog/Steps.astro'
+import StepItem from '../../components/blog/StepItem.astro'
+import PatternScalingLab from '../../components/blog/PatternScalingLab.astro'
+
+
+2026 年的 AI 行业，同时演了两场方向完全相反的戏。
+
+视频生成这边，画质、时长和音画同步在一年里肉眼可见地跨了台阶，可牌桌反而越坐越窄。3 月底，OpenAI 正式宣布关停独立视频应用 Sora（据《华尔街日报》经 TechCrunch 转述，峰值活跃用户约百万、回落到五十万以下时，每天仍要烧掉约 100 万美元算力）；11 月中旬，The Information 又披露 xAI 收缩了 Grok 视频团队，把吃卡的算力挪去编程模型。到了年底，还能把通用视频底座留在第一梯队的，几乎全是自带算力集群和内容分发的平台巨头：字节 Seedance、快手 Kling、阿里 Wan、Google Veo、MiniMax Hailuo。早期跑出来的 Runway、Pika、Luma，产品页上已经把 Veo 和 Kling 直接接进来一起卖，转身做起了多模型剪辑台。
+
+语言与 Agent 这边却是另一副景象。同样是拼顶尖模型，千人规模的多方向大实验室并没有轻松碾压一百到三百人的扁平研究核（比如 DeepSeek 约百人核心研究层、V4 致谢约 270 名研工，月之暗面 Kimi 约三百多人无中层直管，以及垂类小队在开源权重上做二次后训练）。很多大厂研究员私下都有过相似的挫败：十个子方向各自在分支上都刷出了漂亮涨点，可真要把这十套优化一起合进旗舰发布版，措施反而铺不开，整条研发流水线越加人越重。
+
+这两件事拆开看都像商业新闻，放到一起看，其实暴露的是同一种底层分水岭：**同样在 Transformer 上砸卡、堆数据，视频生成和语言 Agent 撞上的根本不是同一条扩展边界。** 视频生成的输出落在连续时空潜空间，重型清洗管线和算力吞吐能较线性地兑现为画质，竞争迅速收口到资本和推理成本摊薄；语言与 Agent 模型则把十几套离散的行为 **Pattern**（思维长度、工具协议、输出格式、拒答风格）挤进同一个在线会话权重，强化学习的稀疏信号、跨领域数据块冲突和异步沙箱拖尾，把扩规模的瓶颈锁进了串行**合版**（把多个细分分支的能力融回单一主干模型）。
+
+不过顺着一线实践再往前多想一层，故事并没有停在“小团队灵活、大厂臃肿”这么简单。到了 2026 年底，这条边界本身正在发生两次明显位移：一边是旗舰 Agent 必须覆盖的能力方向膨胀到 15 到 20 个，单方向 2 到 3 位专家配沙箱和外包的人力下限，连 DeepSeek、Kimi 这种公认精干的小核也绕不开；另一边是 MOPD（多教师在线策略蒸馏）正在帮大厂拆掉单代合版的串行锁，但依然拆不掉同源分布约束和跨代同步。
+
+<Callout type="info" title="参考范围与口径说明">
+这篇笔记对照了 `MOPD`（arXiv:2606.30406v1）全文，以及 `Mapping Post-Training Forgetting`（arXiv:2510.17776v1）、`RL Forgets!`（arXiv:2607.04364v4）、`Seaweed-7B`（arXiv:2504.08685v2）的核心实验章节与原图，并交叉核对了 `Chunky Post-Training`（2602.05910v1）、`Rethinking OPD`（2604.13016v2）、`Nemotron-Cascade`（2512.13607v2）、`To Mix or To Merge`（2602.12566v4）、`SFT Conflicts, RL Coexists`（2608.03573v2）及姚顺雨、Jason Wei、Karpathy、Ilya、John Schulman、Anthropic 与一线工程师在 2025 到 2026 年的公开文章与发言。<br />
+文章聚焦工程扩展边界，不展开视频 DiT 网络公式，也不给具体公司估值；2026 年开源后训练的算力倒挂与六大开放问题全貌可另见站内[《开源后训练的新边界》](/blog/open-post-training-frontiers-2026)。关于 Sora 日耗、实验室编制等媒体报道口径，文中均单独标明出处，不与论文实测混为一谈。
+</Callout>
+
+<TechGraph
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/pipeline-parallel-vs-serial.svg"
+  title="PARALLEL LATENT SCALING VS. SERIAL PATTERN INTEGRATION"
+  caption="视频生成靠连续潜空间的高并行数据管线与分任务独立端点扩增，大厂多倍算力更易直接兑现；语言与 Agent 模型必须把多组离散策略串行合入单一主干，冲突回退与在线轨迹过期拖慢整体周转（博主自绘，综合 MOPD、Seaweed-7B 及下文文献整理）。"
+/>
+
+## 算力为什么还买得到视频画质，却买不到通顺的 Agent
+
+把两边的工程流水线摊开对比，差别一眼就能看出来。很多人习惯把视频和语言都归成“大力出奇迹”，忽略了它们在**输出空间形态、监督信号密度、部署拓扑**三件事上完全不在同一个世界。
+
+### 视频生成的真实门槛：连续画布、高并行清洗与烧钱推理
+
+先看视频生成为什么天然偏向重资产平台。字节 Seed 团队发表的预印本 `Seaweed-7B`（[arXiv:2504.08685v2](https://arxiv.org/abs/2504.08685v2)，2025 年 5 月）是一份很有参考价值的切片：作者刻意把参数压到 7B，明确主打“资源受限下的中等规模高性价比研究基座”。饶是如此，从头训完这一个 7B 模型依然消耗了 **665,000 H100 GPU 小时**。作为参照，报告开篇提到 Meta 训 30B 参数、最高 73K 视频 token 上下文的 `Movie Gen`（[arXiv:2410.13720v2](https://arxiv.org/abs/2410.13720v2)）直接动用了超过 **6,000 张 H100 的并行集群规模**，阿里 `Wan`（[arXiv:2503.20314v2](https://arxiv.org/abs/2503.20314v2)）同样建立在数十亿级图文视频语料之上。
+
+训练只是入场券，真正把独立公司拖垮的是上线后的推理经济学。Seaweed-7B 第 2 页写得很直白：视频生成的推理成本往往高出语言、图像或音频数个量级。2026 年的 Sora 停服事件把这个账算到了台面上：连 OpenAI 这样拿到顶级算力配额的公司，面对独立视频应用每天约 100 万美元的芯片消耗与下滑的留存，最终也选择把显卡让给编码产品和核心模型。反观字节（抖音、红果短剧）、快手、Google（YouTube、Workspace、云服务）和阿里云，它们既扛得住百万卡时试错，又能把视频能力塞进既有内容和云业务里摊薄成本。
+
+比烧钱更关键的，是视频研发里的**极高并行度**。Seaweed-7B 搭建了一条面向约 1 亿条、平均 8 秒视频片段的工业级清洗管线：时序切镜、去黑边和水印裁剪、六步质量过滤（属性、美学清晰度、运动矢量幅值、防抖与倍速、安全、特效伪影检测，把无效片段率从 **42%** 压到 **2.9%**），再用 72B 大模型蒸馏出的 7B 专职模型并行生成详细和简短双字幕。这些算子彼此几乎没有策略耦合，堆十倍机器和标注人手，产出几乎按比例放大。
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/seaweed-data-pipeline-fig2.png"
+  alt="Seaweed-7B 工业级视频数据处理流水线总览图：涵盖原始视频采集、切镜、裁剪、过滤、平衡去重与字幕生成"
+  caption="Seaweed-7B 面向约 1 亿条视频片段的清洗与字幕流水线由多道可高度并行的过滤与标注算子组成，六步过滤将无效片段率从 42% 降至 2.9%，属于典型的大规模数据工程与集群吞吐竞赛（图源：ByteDance Seed, Seaweed-7B, arXiv:2504.08685v2, Figure 2）。"
+  width="95%"
+/>
+
+视频生成当然也有内部权衡和后训练：统一多任务视频 DiT 在预训练与音画联合阶段同样存在镜头控制、角色一致性、运动流畅与美学画质的互相牵制。Seaweed-7B 第 3.3.2 节就坦承，拿 70 万条高美学人工精选视频（5 万条顶级样本加权，256 卡）做完 SFT 后，模型画质变好但运动连贯性和指令遵循会退化，必须再补一轮低学习率的 Diffusion-DPO（每条提示生成 4 段视频让标注员挑最好和最差）来修。但紧接着有一句极关键的工程事实：**文生视频与图生视频的后训练是完全独立进行的**（carried out independently）。因为用户生成视频时本来就按入口选功能，视频团队在推理拓扑上天然保有拆端点的逃生阀，不必把十五套离散工具协议强行塞进同一个在线会话权重里。
+
+### 切回语言与 Agent：稀疏监督、数据块污染与单主干强耦合
+
+到了语言和 Agent 这边，物理约束彻底换了剧本。用户在同一个对话窗口里，上一轮还在聊行业财报，这一轮让你改三个代码文件并跑单测，下一轮又要你严格按 JSON Schema 吐出结构化结果。即使外围拆出了子 Agent 路由，负责接待用户、判断意图并串联上下文的旗舰主干依然要靠**同一个模型权重**维持连贯上下文和 KV 缓存，在离散 Token 序列里瞬间切换十几套行为规则。
+
+想直观理解为什么加卡加人容易失灵，先看三条绕不开的工程约束，暂时不用任何公式：
+
+第一，**监督信号从“漫灌”变成了“吸管”**。Andrej Karpathy 在 2025 年 10 月的 Dwarkesh 访谈里打过一个很传神的比方：现代推理与 Agent 强化学习就像“用一根细吸管吸监督信号”（sucking supervision through a straw）。模型辛辛苦苦采样几千上万个 token、调十几次工具，最后只换回来一个粗粒度的对错标量；预训练和视频扩散则是每个 token、每个像素块都有稠密监督。信号越稀疏、链路越长，训练就越挑剔环境和配方，很难单靠拉大集群无脑碾过去。Ilya Sutskever 在一个月后的同系列访谈里也点出了同一个转折：2020 到 2025 年的纯扩展时代正在交棒回研究时代，单砸预训练卡已经填不平模型能力锯齿般的泛化缺口。
+
+第二，**离散行为数据块会悄悄埋下伪相关**。John Schulman、Collin Burns 等人在 2026 年 2 月发表的预印本 `Chunky Post-Training`（[arXiv:2602.05910v1](https://arxiv.org/abs/2602.05910v1)）给圈里常说的“Pattern 冲突”起了个很准的学名：**块状后训练**。后训练从来不是在平滑损失曲面上做微调，更像把几十个针对特定行为的数据块硬拼在一起。每个数据块都在无意间夹带了格式与内容的附带关联，开发者肉眼扫不出来，模型却学得极快。他们在 Claude 4.5、GPT-5.1、Grok 4.1、Gemini 3 和开源 Tülu 3 上都测出了这种误触发，比如把真实事实换一种特定提问格式，模型就会莫名触发拒答。
+
+第三，**单主干合版把软件冲突叠加成了神经网络漂移**。结构上它很像十个业务组同时去改同一套核心交易引擎的状态机：各组在分支上单测全绿，合回主干就得排串行队列、逐个解冲突重跑全量回归。但大模型合版比代码合并多出两层暗坑：所有能力共用共享注意力层与参数路由（即使是稀疏混合专家模型 MoE，共享注意力层与路由器分布漂移同样引发跨领域干扰），直接把两个专家分支权重线性平均往往让长链推理断片；更麻烦的是，现代 RL 高度依赖模型在当下主干策略下自己踩坑纠偏，一旦主干的思维格式或工具协议变了，其他小组基于老主干攒的轨迹数据和奖励信号会瞬间分布错位，被迫重采。这种跨能力竞争在中期训练配比长思维链、代码和长上下文时就已开始，到了后训练则彻底变成硬性的主干合版闸口。
+
+### 2025 到 2026 年的一手实证：学术界说“RL 能共存”，工业界为什么还在拆专家？
+
+如果我们只挑支持“合版必打架”的论文来念，文章很容易掉进回音室。2026 年真正有意思的地方，在于**学术实测和工业现场之间出现了一组值得深挖的张力**。
+
+先看证实 Pattern 覆写与遗忘的一侧。图宾根人工智能中心的 `Mapping Post-Training Forgetting in Language Models at Scale`（[arXiv:2510.17776v1](https://arxiv.org/abs/2510.17776v1)，2025 年 10 月）抛开了容易掩盖问题的基准总均分，改做逐样本的 1 到 0 遗忘审计（训前答对、训后答错）。人工复核样本时，他们抓到了一个极具体的 Pattern 污染案例：经过重度代码推理后训练的 `OpenCodeReasoner` 和 `Nemotron Code Reasoning`，在面对带数字选项的普通选择题时，会拒绝按要求输出选项字母，直接输出数字，甚至把答案包进 Python 代码块。知识没丢，新烧进去的代码模式把通用指令模式盖住了。同一篇论文第 4 节还验证了离线权重合并（EMA / LERP / SLERP）：把 `Qwen2.5-Coder-7B` 或 `OpenThinker3-7B` 与基座权重插值合并，哪怕混入很小比例也会掉点，参数平均并不能可靠消解遗忘。
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/forgetting-merge-fig8.png"
+  alt="Qwen2.5 Base 与 Qwen2.5 Coder 7B 权重合并后的样本级遗忘与正向回传对比图"
+  caption="将 Qwen2.5 Base 与 Qwen2.5 Coder 7B 做离线权重插值（相对 Coder 基线，左雷达图为样本级遗忘 1→0，右雷达图为正向回传 0→1），仍会产生中等程度的遗忘且几乎换不来正向回传，说明简单的参数空间合版解不开行为模式冲突（图源：Harmon et al., arXiv:2510.17776v1, Figure 8）。"
+  width="90%"
+/>
+
+再看 RL 本身会不会遗忘。东南大学等机构在 `RL Forgets!`（[arXiv:2607.04364v4](https://arxiv.org/abs/2607.04364v4)，2026 年 11 月更新 v4）构建了包含医学、导航、数学、解谜、金融五类较新任务的持续多模态基准 MRCL。在无历史回放池的顺序后训练下，`Qwen3-VL-4B` 的通用多模态基准均值从基座的 **59.50%**，在全量 SFT 下跌到 **44.89%**，在标准 GRPO 下依然跌到 **53.09%**，Dr.GRPO 跌到 **51.83%**，GSPO 跌到 **50.90%**（论文在 2B 和 8B 规模复现了同一趋势）。根源是目标错位：GRPO 的 KL 惩罚算在**当前新任务**分布上，没管老任务的行为分布被推偏了多远。
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/rl-forgets-pareto-fig2.png"
+  alt="MRCL 持续后训练基准上 SFT 与 GRPO、GSPO 等 RL 方法的可塑性与稳定性 Pareto 对比图"
+  caption="在无历史回放池的 MRCL 五阶段持续多模态推理基准上，标准 GRPO、Dr.GRPO 与 GSPO 与全量 SFT 一样出现显著的旧任务精度下跌（横轴为负向退化），证伪了纯 RL 自动免疫跨领域遗忘的乐观假设（图源：Luo et al., arXiv:2607.04364v4, Figure 2）。"
+  width="88%"
+/>
+
+但别急着下“多域 RL 必死”的结论。2026 年同样有几篇扎实论文测出了另一面：三星北京与北大的 `To Mix or To Merge`（[arXiv:2602.12566v4](https://arxiv.org/abs/2602.12566v4)，在 `Qwen3-4B-Base` 上跨数学、代码、科学、指令遵循与 Agent 五域）发现推理密集型 RLVR 之间干扰很小、甚至有协同；ICLR 2026 的 `Enough is as good as a feast`（[arXiv:2607.22039v1](https://arxiv.org/abs/2607.22039v1)）与 `SFT Conflicts, RL Coexists`（[arXiv:2608.03573v2](https://arxiv.org/abs/2608.03573v2)）进一步从参数层证明：**SFT 的干扰受绝对梯度范数主导，一合并就大跌；而 on-policy RL 的更新更稀疏、受方差约束，跨任务梯度近似正交，在纯推理小规模实验里确实比 SFT 耐合并得多。** 甚至连最早力推在线蒸馏的 Thinking Machines，也在 2026 年 11 月的 `Inkling 2 Small` 上，从上一代的“双分支 RL 加 MOPD”重新走回了“全领域一次联合 RL”。
+
+那问题来了：**既然学术论文说 RL 梯度近似正交，为什么 2026 年几乎所有主流开源旗舰（小米 MiMo-V2-Flash、智谱 GLM-5、DeepSeek-V4、NVIDIA Nemotron 3 Ultra、月之暗面 Kimi K3）反而不约而同地从混合 RL 切向了“先拆 5 到 10+ 个领域专家教师，再用 MOPD 合版”？**
+
+把一线工程记录拼起来，答案非常实在：实验室小模型上的梯度正交，挡不住工业旗舰上的**三股系统摩擦**。
+第一是**前段 SFT 与数据块污染**：旗舰模型远不止纯数学加代码，还要兼顾复杂工具格式、开放写作和性格安全，SFT 数据块一混进去就触发 `Chunky Post-Training` 式格式打架。前 Kimi RL 基础设施负责人孟凡庆（`@FanqingMengAI`）2026 年 1 月就在 X 上直言，把大量异质领域塞进同一阶段从零联合 RL 会带来明显干扰，这也是开源前沿转向模型合并和 MOPD 的直接动因。
+第二是**跨领域异构延迟与 token 配比黑洞**：NVIDIA 的 `Nemotron-Cascade`（[arXiv:2512.13607v2](https://arxiv.org/abs/2512.13607v2)）点破了联合 RL 的基建噩梦，数学题几秒钟判完，SWE 代码仓要起 Docker 跑几分钟单测，搜索要等外网响应，塞在同一批里会造成严重的显卡空转拖尾。微软研究院的 Wenlin Yao（`@YaoWenlin`）2026 年 11 月点评 `Inkling 2 Small` 联合 RL 时也顺手点出一个棘手数字：编程任务只占 rollout 条数的 **38.5%**，却吃掉了 **65%** 的总 token，异构联合训练到底按样本、按 token、按卡时还是按收敛进度配平，极难拿捏。
+第三是**单点爆炸的重启半径**：十几个方向绑在一趟联合 RL 上，只要有一个方向的奖励函数崩了，整趟百卡千卡训练都得停掉重来。
+
+小米 LLM Core 与北大在 `MOPD`（[arXiv:2606.30406v1](https://arxiv.org/abs/2606.30406v1)，2026 年 6 月）里，把五种主流合版路线放在同一张 `Qwen3-30B-A3B` 共享 SFT 底座上做了完整对照，覆盖数学（AIME25/26，每题采样 32 次取平均 avg@32 压低 30 题方差）、指令遵循（IFBench/IFEval 单次评测）与软件工程（SWE-bench Verified 单次评测，全部温度 1.0；未测开放闲聊与安全）。以 SFT 学生为 `0.000`、各域独立 RL 教师为 `1.000` 计算归一化得分：
+
+| 合版路线 | AIME25 (%) | AIME26 (%) | IFBench (%) | IFEval (%) | SWE-bench Verified (%) | 三域归一化得分 | 核心痛点与代价 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| SFT 起点（Student） | 45.42 | 54.48 | 42.69 | 84.17 | 35.80 | 0.0000 | 共享初始基座 |
+| 各域独立 RL 教师（上限参考） | 54.79 | 63.65 | 78.40 | 95.50 | 51.20 | 1.0000 | 分散在 3 个独立权重中，无法单模型上线 |
+| Param-Merge 线性权重平均 | 47.81 | 59.58 | 53.74 | 88.79 | 39.60 | 0.3280 | 权重空间直接打架，IF 与 SWE 全面塌方 |
+| Cascade RL（串行 IF → Math → SWE） | 48.54 | 61.88 | 77.11 | 95.80 | 47.80 | 0.7752 | 先训的 Math 仅收复 57% 空间，后段 SWE 继续把它拉跌 |
+| Off-Policy Finetune（离线轨迹 SFT） | 51.56 | 63.44 | 80.95 | 93.35 | 45.80 | 0.8241 | 多轮 SWE 遭遇暴露偏差，仅收复 65% 空间 |
+| Param-Merge（Task Arithmetic） | 49.38 | 63.96 | 78.23 | 95.81 | 48.80 | 0.8574 | 极度挑系数，Math 仅收复 73%，难成稳健工业流水线 |
+| Mix-RL（三域混合同训） | 52.71 | 63.75 | 75.00 | 94.58 | 48.80 | 0.8818 | 跨组耦合且样本低效，每域需跑满 150K 到 180K 样本 |
+| MOPD（多教师在线策略蒸馏） | 51.46 | 65.31 | 77.89 | 93.84 | 50.40 | **0.9373** | 三域均衡落在 0.91 到 0.95；IF 约 25K、SWE 约 30K 样本即达高原 |
+
+看下面这张原始训练曲线，两种老路线的局限摆在眼前：中间数学面板里，绿色 `Cascade RL` 一进入 SWE 阶段就掉头向下；`Mix-RL` 每域烧完 15 万到 18 万条样本才勉强逼近，而 MOPD 靠教师在学生在线轨迹上给出的逐 token 密集信号，2.5 万到 3 万条样本就摸到教师高原。
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/mopd-training-dynamics-fig2.png"
+  alt="Qwen3-30B-A3B 在指令遵循、数学与软件工程三域上的训练样本效率与遗忘曲线对比"
+  caption="在 Qwen3-30B-A3B 三域合版对照中，Cascade RL 的数学精度在后续 SWE 阶段发生可见回落，Mix-RL 需耗尽每域 150K 到 180K 样本，而 MOPD 借助教师逐 token 密集信号在 25K 到 30K 样本内即逼近各域专家高原（图源：Ma et al., arXiv:2606.30406v1, Figure 2）。"
+  width="95%"
+/>
+
+这也是为什么从早年的 `Llama 3`（6 轮串行迭代，[arXiv:2407.21783v3](https://arxiv.org/abs/2407.21783v3)）、2025 年的 `DeepSeek-R1`（4 阶段串行 + 80 万拒绝采样重训 SFT，[arXiv:2501.12948v2](https://arxiv.org/abs/2501.12948v2)）和 `Qwen3`（专门插一段 Thinking Mode Fusion，[arXiv:2505.09388v1](https://arxiv.org/abs/2505.09388v1)），一路走到 2025 年底的 `DeepSeek-V3.2`（6 大领域专家蒸馏 + 混合 RL，[arXiv:2512.02556v1](https://arxiv.org/abs/2512.02556v1)），再到 2026 年的 MiMo、GLM-5、DeepSeek-V4、Kimi K3 集体上 MOPD，后训练的进化主线始终绕着同一件事打转：**怎么把不得不串行合版的代价压下去。**
+
+## 十秒心算：扩规模投入怎样撞上负加速拐点
+
+看懂了技术耦合，就能用系统容量规划里最经典的工具把“为什么有些 AI 赛道加人反而变慢”算透：Neil Gunther 在 1993 年提出、并在 *Guerrilla Capacity Planning*（2007）里系统化的**通用扩展定律**（Universal Scalability Law，简称 USL）。
+
+> 说明：下面用一组按行业形态设定的参考算例，把上节的机制压成十秒可心算的定性拐点模型。USL 假设总工作量固定、各分支对称干扰且未计入跨任务正向迁移，参数只用来看拐点与敏感度，不是任何一家实验室的内部工期审计。
+
+把独立推进且最终需合回同一主干的并行研发分支数记作 $$N$$，单个分支（$$N=1$$）的端到端迭代吞吐归一为 1，相对吞吐 $$C(N)$$ 为：
+
+```math
+C(N) = \frac{N}{1 + \alpha (N - 1) + \beta N (N - 1)}, \qquad N^* = \sqrt{\frac{1 - \alpha}{\beta}}
+```
+
+公式里三项与上节现场一一对应：分子 $$N$$ 是名义并行投入；分母里的 $$\alpha (N - 1)$$ 是**串行争用项**，代表等主干锁版、跑全量回归、等新主干刷出下一轮在线采样的排队时间（如果 $$\beta = 0$$，公式就是阿姆达尔定律，只会逼近上限 $$1/\alpha$$ 而不会倒退）；真正造成倒退的是 $$\beta N (N - 1)$$，即**两两一致性摩擦项**，每个分支都可能撞坏其他分支的格式、工具协议或长度分布，冲突检查按组对平方增长。只要 $$\beta > 0$$，吞吐就在 $$N^* = \sqrt{(1-\alpha)/\beta}$$ 处见顶，过了拐点再加分支，整体迭代速度反而下降。
+
+代入四组贴近行业形态的参考参数：
+
+| 对比场景 | 并行分支 $$N$$ | 串行争用 $$\alpha$$ | 两两冲突 $$\beta$$ | 有效吞吐 $$C(N)$$ 计算 | 理论最优峰值 $$N^*$$ | 单组效率 $$C(N)/N$$ |
+|---|---:|---:|---:|---|---:|---:|
+| **A. 视频生成大厂扩规模** | 10 组 | 12% | 0.1% | $$10 / (1 + 1.08 + 0.09) = \mathbf{4.61\text{x}}$$ | 29.7 组 | 46% |
+| **B. 语言 / Agent 大厂多组合版** | 12 组 | 35% | 2.0% | $$12 / (1 + 3.85 + 2.64) = \mathbf{1.60\text{x}}$$ | **5.7 组** | 13% |
+| **C. 精干小核 / 垂类二次特化** | 4 组 | 30% | 0.8% | $$4 / (1 + 0.90 + 0.096) = \mathbf{2.00\text{x}}$$ | 9.4 组 | 50% |
+| **D. MOPD 并行解耦旗舰** | 12 组 | 25% | 0.4% | $$12 / (1 + 2.75 + 0.528) = \mathbf{2.81\text{x}}$$ | 13.7 组 | 23% |
+
+B 和 C 的反差很刺眼：在两两摩擦 $$\beta = 2.0\%$$ 下，大厂铺开 12 组并行方向，单组效率跌到 13%，净吞吐（**1.60x**）还不如 4 组紧密协同的小核（**2.00x**），因为两两冲突项 `2.64` 已经逼近串行排队项 `3.85`。不过千万不要偷换比较口径：B 和 C 交付的本就不是同一款产品。4 组小核能跑出 2.00x，前提是只盯 3 到 4 个聚焦方向；如果硬要它去交一套 15 方向的全能旗舰，马上就会碰上下一节要算的人数硬约束。你可以在下面的交互沙盘里切换预设，拖动方向下限 $$K$$ 看拐点怎么卡住组织。
+
+<PatternScalingLab lang="zh" />
+
+## 几十人小核能破局吗？连 DeepSeek 和 Kimi 都绕不开的算数题
+
+读到这儿，顺着工程直觉很容易想到一个组织解法：既然多分支合版慢，那大厂克制掉发散探索，把旗舰底座收口成一个几十人的统一小核，只把外围的数据采购、标注运维和推理基建做成共享平台，单论合版效率是不是立刻就能反杀？
+
+**单论合版效率，确实能立刻抬高。** 主干 Pattern 的拍板权收口到几十人手里，平级子团队互相往主干塞冲突配方的摩擦大幅收缩；数据清洗、沙箱集群和异步推理引擎本来就没多少 Pattern 耦合，放在外围共享还能给小核提供稳定的算力供给。
+
+可真放到 2026 年全能旗舰的实战里，这条“永远保持几十人小核”的路子，连业界公认最精干的几家初创标杆自己都快守不住了。看一组 2026 年公开报道勾勒出的真实实验室编制截面（均为媒体公开报道或技术报告致谢口径，非审计编制）：
+
+- **DeepSeek**：早期靠约 130 到 160 人的极精干研究班底跑出 V2、V3、R1，架构只有梁文锋与研究员两层、约百人研究核；但到了 V4 技术报告致谢里，研究与工程人员已扩到约 **270 人**（另有商业合规约 48 人），后训练也从 V3.2 的 6 域专家切到 V4 的 **10 个以上领域教师加 MOPD**。
+- **月之暗面 Kimi**：《人物》2026 年 4 月深度报道记录其全员已到 **300 多人**，尽管刻意压成二维扁平结构、不要中层、每位联合创始人直管四五十人，Kimi K3 仍按领域和推理力度拆出了 **9 个专精专家**。
+- **字节 Seed**：2026 年 11 月行业媒体口径约 **1,000 人**，横跨语言、视觉、语音、Agent、机器人与科学计算，2026 年 10 月路透社还报道其单列了一个 10 人顶尖安全研究组。
+- **Anthropic**：2026 年 10 月官方用工报告显示，自 2025 年初以来技术部门初级员工占比从 21% 降到 14%（初级招聘占比从 27% 砍到 9%），20% 内部员工反馈工作形态从亲自写代码变成了同时看管多个 Claude。组织在拼命提高单人密度，但总盘子依然跟着交付面变大。
+
+为什么连极度厌恶官僚的扁平实验室，人数和专家分支都在被迫往上长？背后是一笔绕不开的小学乘法。
+
+姚顺雨在 2025 年 4 月那篇刷屏文章 [《The Second Half》](https://ysymyth.github.io/The-Second-Half/)里点破了下半场的核心变化：通用 RL 配方跑通之后，胜负重心正从训练算法本身，转向**定义任务、搭真实环境和造可靠评测**；John Schulman 在 2026 年 9 月的 Dwarkesh 对谈里也说了几乎同一句话，“人类留到最后的工作，是定义目标、搞清楚我们到底要什么”。外围通用标注平台买得来算力和标准题库，却啃不动具体业务域的沙箱容器、防作弊判分器（Verifier）、多轮工具协议和长尾错题排查。
+
+按一线实验室常见的经验配比估一下数量级（并非对某家公司的编制审计，各方向并非严格 1 比 1，代码仓和深搜更重、小方向可兼管）：2024 年做通用对话模型，核心只需 4 到 5 个方向，每方向 2 到 3 位核心研究员，二十人围一圈就能把全模型 Pattern 装在脑子里；到了 2026 年做全能 Agent 旗舰，数学竞赛、算法编程、SWE 多文件代码仓、终端与桌面操作、深度联网搜索、前端 UI、长上下文记忆、多模态图表文档、金融法律专业流、创意写作、性格与安全对齐，克制着挑核心项，方向数 $$K$$ 也很快站上 **15 到 20 个**。即便底层容器调度、评测管线和数据平台可以跨方向复用，每个细分能力仍要靠专人持续啃任务定义、判分器漏洞与长尾错题；按每方向 **2 到 3 位资深专家加 3 到 4 位配套实习生与数据外包**算，15 个方向一乘，总研工加配套人手就会膨胀到 **75 到 105 人**（其中纯核心资深研究员就占 **30 到 45 人**）。
+
+落回上面的 USL 模型里，全能旗舰的目标等于硬给组织画了一条下限红线：$$N \ge K$$（基建复用能压低单方向的配套系数，却省不掉方向本身的专家认知边界）。一旦必须覆盖的 $$K$$ 超过了当前合版技术支撑的拐点 $$N^*$$，大厂合版慢就不再是单纯的管理拖沓，根源在于能力覆盖面 $$K$$、**专家自治密度**与**单主干 Pattern 统一**三者同时拉扯。
+
+<TechGraph
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/small-core-paradox.svg"
+  title="THE SMALL-CORE MULTIPLICATION TRAP & TWO 2026 ESCAPE PATHS"
+  caption="旗舰模型必覆盖方向数 K 扩张到 15 到 20 个后，单方向 2 到 3 名专家加配套人手的物理乘法会自然撑破几十人小核；2026 年行业分流为算法降冲突 β（MOPD）与产品砍方向 K（Post-Post-Training）两条突围路（博主自绘，基于一线组织约束与 MOPD、Harvey 等公开案例整理）。"
+/>
+
+看清这笔算数账，2026 年两类玩家的真实出路就都对上号了：
+
+- **路线 A**（继续打全能旗舰，在算法层把两两摩擦压低）：承认 15 个方向必然长出十几支专家小队，靠 MOPD 把单代内的多领域 RL 拆开并行，最后在学生在线轨迹上按题路由合版（对应 USL 沙盘预设 4，把 $$\beta$$ 从 `2.0%` 压到 `0.4%`，峰值 $$N^*$$ 从 `5.7` 外推到 `13.7`）。需要客观补一句，2026 年底业界也还在双向拉扯：MiMo、DeepSeek-V4、Kimi K3、Nemotron 3 Ultra、GLM-5 走 MOPD，Thinking Machines 的 Inkling 2 Small 则反向试了一次联合 RL（付出的代价换成了前面提到的 38.5% 编程 rollout 吃 65% token 的调度难题）。
+- **路线 B**（干脆放弃全能旗舰，靠产品边界把方向数砍回 1 到 2）：这就是站内[《开源后训练的新边界》](/blog/open-post-training-frontiers-2026)拆过的 **Post-Post-Training**（二次后训练）。中小团队不再背 15 个方向的合版债，直接拿开源后训练成品当底盘，集中两三位专家加垂直沙箱只吃透 1 个高价值场景。比如法律科技公司 Harvey 在 2026 年 8 月基于开源 Kimi K3 做垂类异步 RL 推出 Tenet，在留出 Legal Agent Bench 上几乎把基线全通过率翻倍；Mercor 与 SkyRL 在 9 月基于 Qwen3.5-397B-A17B 专注金融、咨询与法律专家轨迹特化。它们实际上把最重、最容易互相踩脚的多方向合版外包给了上游开源底座厂。
+
+## 为什么两条边界都不会一夜消失，以及动卡前的三道排雷检查
+
+把 2026 年两边的动向收拢成一条工程判断：**只要任务落在连续可加的表征空间、能拆端点上线且推理极烧卡，算力与生态分发就会把游戏收口成巨头资本战；只要任务落在离散强耦合的策略空间、必须在单会话里共用同一套权重，研发效率就会反复受制于 Pattern 合版、异构调度与验证器保真度这三道关。**
+
+把眼光放长到 2027 年，至少有三条边界决定了谁能占到便宜、谁会踩空。
+
+### 边界一：MOPD 拆松了单代合版锁，但拆不掉同源 Pattern 约束与跨代同步
+
+看到 MOPD 在 `Qwen3-30B-A3B` 上拿到 `0.9373` 归一化分、部署到 309B 参数（15B 激活）的 `MiMo-V2-Flash`（[arXiv:2601.02780v2](https://arxiv.org/abs/2601.02780v2)）跨五域时多数指标追平或超过教师（仅有两项小幅回落：IFBench `-2.2`、SWE-Bench Verified `-0.8`，见 MOPD Table 3），很容易误以为大厂从此彻底摆脱了串行锁。
+
+MOPD 论文第 4.4.2 节的消融实验直接划出了硬边界。作者把原本同源的 30B 数学 RL 教师，换成绝对数学实力强得多的 `Qwen3-235B-A22B`（参数量接近八倍），其余配置不变。结果没有变强，反而全线崩坏：初始逐 token 逆向 KL 散度暴涨约 **5 倍**（从同源约 `0.04` 蹿到约 `0.19`）；策略梯度版的 AIME26 跌到 **51.56%**（低于 `54.48%` 的 SFT 起点），归一化分从 `0.9373` 跌成 **0.6003**；Top-k 蒸馏版更在第 18 步附近发散崩盘，AIME25 跌至 **0.94%**，AIME26 跌至 **0.42%**，归一化分跌成 **-1.1898**。
+
+<Figure
+  src="/images/posts/pattern-merge-serial-bottleneck-llm-vs-video/mopd-same-origin-fig3.png"
+  alt="MOPD 数学域使用同源 30B 教师与更强异源 235B 教师的精度、KL 散度与策略熵对比曲线"
+  caption="即使采用 2026 年最前沿的 MOPD，一旦把同源 RL 教师换成能力更强但分布不同的 Qwen3-235B-A22B（虚线），初始 KL 散度暴涨约 5 倍，策略梯度版持续掉点且熵塌缩，Top-k 版在第 18 步附近彻底崩盘（图源：Ma et al., arXiv:2606.30406v1, Figure 3）。"
+  width="95%"
+/>
+
+清华与面壁团队 2026 年 4 月发表的 `Rethinking On-Policy Distillation`（[arXiv:2604.13016v2](https://arxiv.org/abs/2604.13016v2)）从机理上印证了同一件事：OPD 能否跑通的头号前提，就是**师生必须共享兼容的思考模式**（compatible thinking patterns）。这意味着哪怕单代内部用 MOPD 把十几个领域教师完全并行化，所有教师也必须从**同一个锁定的 Stage-1 SFT 主干**分叉；而且如 MOPD Table 5 所示，进入下一轮演化时（Iter 1 `0.937` → 重训 Iter 2 教师 `1.030` → Iter 2 MOPD `0.986`），**跨代之间依然必须回到单一学生主干上串行锁版**。再加上三项现实税：同时托管 $$K$$ 个（比如 10 到 15 个）大模型教师副本做异步 prefill 的集群显存与网络带宽开销、逆向 KL 容易压窄输出多样性（mode collapse），以及“读图表写代码再按 JSON 输出”这类跨域组合提示词在教师路由上的天然模糊。大厂的合版效率确实在抬升，串行锁只是变薄了，没有消失。
+
+### 边界二：没有可信验证器，小队跑得越快偏得越远
+
+Jason Wei 在 2025 年 7 月那篇 [《Asymmetry of verification and verifier's law》](https://www.jasonwei.net/blog/asymmetry-of-verification-and-verifiers-law)里总结过验证器定律的五个条件：客观真值、几秒内可验证、可扩展、低噪声、可排序。数学和单测代码恰好满足这五条，所以最先被 RL 吃透；但真实生产 Agent 面对大量模糊、慢反馈、易被钻漏洞的任务。Anthropic 在 2026 年 1 月的工程长文 [《Demystifying evals for AI agents》](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)里特别区分了 `pass@k`（偶尔做对一次的峰值能力）和 `pass^k`（连续 $$k$$ 次全对的可靠性），强调团队必须持续通读 Agent 原始执行日志（transcript），才能抓出判分器放过的假阳性。OpenAI 首席研究官 Mark Chen 在 2026 年 11 月的 a16z 访谈里也说过，研究品味是判断哪些想法既保持通用、又能和别的想法组合起来。对小团队而言，如果验证器有漏洞、日志没人细看，把迭代周期压到一周只会让模型更快地过拟合进假高分里；并且随着 RL 成为后训练算力大头，风投机构 Air Street 创始人 Nathan Benaich 2026 年 11 月在 X 上也提醒过，“靠做后训练省钱创业”的窗口已经明显收窄。
+
+### 边界三：视频生成留给创业公司的缝隙不在通用稠密基座
+
+说视频生成小公司完全没机会，严格讲只对“从零死磕通用稠密画质基座”成立。2026 年底有两个真实反例值得记住：一个是 **Sand.ai 的 MAGI 系列**（从开源自回归视频基座 `MAGI-1`（[arXiv:2505.13211v1](https://arxiv.org/abs/2505.13211v1)）一路做到 2026 年 11 月的 `MAGI-2`，摩根士丹利点评指出其在 Artificial Analysis 图生视频质量榜冲到第一、超越 Seedance 2.5，且单分钟报价低至约七分之一；但同一份研报紧接着也提醒：它背后站着约 2 亿美元融资与算力方入股，且算力约束仍会限制它打持久价格战）。另一个更务实的活法，是 Runway、Luma、Pika 正在走的路：**放弃独守单家渲染引擎，切入专业剪辑软件集成、多模型编排、角色锚定和企业级版权合规工作流**。算力壁垒守住的是底层渲染发动机，守不住导演工作台。
+
+### 动卡之前：架构分流对照与三道不烧大卡的预检
+
+团队评估一个 AI 方向该怎么押注算力和人力，可以先按下面两栏分流：
+
+<Comparison
+  left={ {
+    title: "偏向并行吞吐与独立端点",
+    items: [
+      "通用视频基座：亿级清洗管线 + 算力与生态摊薄直接决定胜负",
+      "按入口天然隔离的单模态任务（如文生视频与图生视频独立后训练）",
+      "数据采买、沙箱集群与异步 rollout 推理引擎这类无 Pattern 耦合的共享底座"
+    ]
+  } }
+  right={ {
+    title: "必须正面消化 Pattern 合版耦合",
+    items: [
+      "全能旗舰语言 / Agent 主干（K 达 15 到 20 方向，需评估 MOPD 或精细配平联合 RL）",
+      "中小团队高价值垂类（把 K 砍回 1 到 2，在开源后训练成品上做 Post-Post-Training）",
+      "单会话内无缝切换深度推理、工具调用与性格边界的交互产品"
+    ]
+  } }
+  leftLabel="并行吞吐主导"
+  rightLabel="策略耦合主导"
+/>
+
+如果业务落在右栏，真要烧大卡跑多方向合版之前，先过三道不烧大卡的预检，能提前拦掉大部分翻车：
+
+<Steps>
+  <StepItem title="用确定性解码跑自动化的样本级 1 到 0 遗忘门禁">
+    每次分支合入主干前，固定温度 0 或固定随机种子，在 200 到 500 条覆盖严格格式、JSON 工具调用、选择题输出与安全拒答的哨兵集上自动比对新旧输出。只要程序化 Schema 破坏率超红线（比如高于 1%）或单域 1 到 0 回退超预算，直接自动拦下合版，只把筛出来的差异日志交给工程师通读，避免靠全量人工抽检重新造出串行排队。
+  </StepItem>
+  <StepItem title="启动在线蒸馏前，先核对词表一致并探测序列平均逐 token KL">
+    逐 token 逆向 KL 的硬前提是师生共享完全一致的分词器词表，且需预留托管冻结教师模型做异步 prefill 的显存预算。开训前先在几百条验证提示词上跑一遍学生采样加教师前向探测，计算序列平均的逐 token 逆向 KL（区别于单 token 尖峰），确认初始值落在同源稳定带（比如 MOPD 数学域实验里同源约 0.04、异源约 0.19，具体安全阈值随领域与温度变化）；若初始 KL 显著拉高，先补少量同源冷启动数据拉近思考模式，不要硬上在线蒸馏。
+  </StepItem>
+  <StepItem title="立项先评估能不能拆端点，权衡 KV 缓存连续性与路由误判">
+    每往主干里多塞一个细分能力方向 $$K$$，都会抬高合版冲突税。如果目标场景是独立入口或异步子 Agent 工具（切换权重不打断用户主会话的 KV 缓存与上下文连贯性），优先拆成独立端点或路由（就像视频生成把文生视频与图生视频拆开做后训练一样），把主干权重留给必须在同一轮对话里无缝切换的核心通用能力，同时算清路由误判率与多端点显存碎片成本。
+  </StepItem>
+</Steps>
+
+## 参考资料与图片来源
+
+- Wenhan Ma, Jianyu Wei, Liang Zhao, et al. (Peking University & LLM Core, Xiaomi), *MOPD: Multi-Teacher On-Policy Distillation for Capability Integration in LLM Post-Training*, [arXiv:2606.30406v1](https://arxiv.org/abs/2606.30406v1) (2026-06-29, preprint). 文中 Table 2-5 与 Figure 2、Figure 3 原始数据及原图来源。
+- Seoirse Murray, Allison Qi, Timothy Qian, John Schulman, Collin Burns, Sara Price, *Chunky Post-Training: Data Driven Failures of Generalization*, [arXiv:2602.05910v1](https://arxiv.org/abs/2602.05910v1) (2026-02-05, preprint).
+- Jackson Harmon, Andreas Hochlehnert, Matthias Bethge, Ameya Prabhu (University of Tübingen), *Mapping Post-Training Forgetting in Language Models at Scale*, [arXiv:2510.17776v1](https://arxiv.org/abs/2510.17776v1) (2025-10-20, preprint). 文中代码推理 Pattern 覆写案例与 Figure 8 原图来源。
+- Mao-Lin Luo, Zhe-Xu Wang, Zi-Hao Zhou, et al. (Southeast University et al.), *RL Forgets! Towards Continual Policy Optimization*, [arXiv:2607.04364v4](https://arxiv.org/abs/2607.04364v4) (2026-07-05, v4 2026-11-05, preprint). 文中 MRCL 持续强化学习基准 Table 3 与 Figure 2 原图来源。
+- ByteDance Seed, *Seaweed-7B: Cost-Effective Training of Video Generation Foundation Model*, [arXiv:2504.08685v2](https://arxiv.org/abs/2504.08685v2) (2025-04-11, v2 2025-05-05, preprint). 文中 66.5 万 H100 卡时、亿级片段过滤、独立后训练口径及 Figure 2 原图来源。
+- Yaxuan Li et al., *Rethinking On-Policy Distillation of Large Language Models: Phenomenology, Mechanism, and Recipe*, [arXiv:2604.13016v2](https://arxiv.org/abs/2604.13016v2) (2026-04-14, preprint).
+- Boxin Wang et al. (NVIDIA), *Nemotron-Cascade: Scaling Cascaded Reinforcement Learning for General-Purpose Reasoning Models*, [arXiv:2512.13607v2](https://arxiv.org/abs/2512.13607v2) (2025-12-15, preprint).
+- Haoqing Wang et al., *To Mix or To Merge: Toward Multi-Domain Reinforcement Learning for Large Language Models*, [arXiv:2602.12566v4](https://arxiv.org/abs/2602.12566v4) (2026-02-13, preprint); Kejian Zhu et al., *SFT Conflicts, RL Coexists*, [arXiv:2608.03573v2](https://arxiv.org/abs/2608.03573v2) (2026-08-04, preprint); *Enough is as good as a feast*, [arXiv:2607.22039v1](https://arxiv.org/abs/2607.22039v1) (2026-07-24, preprint).
+- Shunyu Yao, *The Second Half*, [ysymyth.github.io/The-Second-Half](https://ysymyth.github.io/The-Second-Half/) (2025-04-10); Jason Wei, *Asymmetry of verification and verifier's law*, [jasonwei.net](https://www.jasonwei.net/blog/asymmetry-of-verification-and-verifiers-law) (2025-07-15); Anthropic Engineering, *Demystifying evals for AI agents*, [anthropic.com](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents) (2026-01-09).
+- DeepSeek-AI, *DeepSeek-R1* ([arXiv:2501.12948v2](https://arxiv.org/abs/2501.12948v2)) & *DeepSeek-V3.2* ([arXiv:2512.02556v1](https://arxiv.org/abs/2512.02556v1)); Qwen Team, *Qwen3 Technical Report* ([arXiv:2505.09388v1](https://arxiv.org/abs/2505.09388v1)); Xiaomi MiMo Core Team, *MiMo-V2-Flash* ([arXiv:2601.02780v2](https://arxiv.org/abs/2601.02780v2)); Meta Llama Team, *The Llama 3 Herd of Models* ([arXiv:2407.21783v3](https://arxiv.org/abs/2407.21783v3)).
+- Meta Movie Gen Team, *Movie Gen* ([arXiv:2410.13720v2](https://arxiv.org/abs/2410.13720v2)); Team Wan, *Wan* ([arXiv:2503.20314v2](https://arxiv.org/abs/2503.20314v2)); Sand.ai, *MAGI-1* ([arXiv:2505.13211v1](https://arxiv.org/abs/2505.13211v1)).
+- TechCrunch (via WSJ), *Why OpenAI really shut down Sora* ([techcrunch.com](https://techcrunch.com/2026/03/29/why-openai-really-shut-down-sora/), 2026-03-29); Sergio Paniego (Hugging Face), *MOPD in TRL* ([huggingface.co](https://huggingface.co/blog/sergiopaniego/mopd-trl), 2026-11-03); Neil J. Gunther, *Guerrilla Capacity Planning*, Springer (2007; USL introduced 1993).

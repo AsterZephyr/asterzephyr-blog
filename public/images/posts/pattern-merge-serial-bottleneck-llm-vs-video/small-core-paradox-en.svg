@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="The small-core multiplication trap as flagship capability domains expand and two 2026 escape paths">
+  <defs>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" />
+    </marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" />
+    </marker>
+    <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="440" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, Inter, sans-serif" font-size="17.5" font-weight="700" fill="#1f1b16">The Small-Core Trap: Why Even Lean Frontier Startups Hit Merge Queues</text>
+  <text x="32" y="60" font-family="-apple-system, Inter, sans-serif" font-size="12.5" fill="#6b6356">A generalist flagship requires K domains at 2 to 3 domain experts each, pushing headcount past the small-core ceiling</text>
+
+  <!-- Step 1 -->
+  <rect x="32" y="88" width="236" height="168" rx="10" fill="#ffffff" stroke="#d8cebc" stroke-width="1.5" />
+  <rect x="32" y="88" width="236" height="32" rx="10" fill="#f3ecde" />
+  <text x="48" y="109" font-family="-apple-system, Inter, sans-serif" font-size="12" font-weight="700" fill="#7c5422">Driver: Domain Count K Expands</text>
+  <text x="48" y="140" font-family="-apple-system, Inter, sans-serif" font-size="11.5" fill="#1f1b16">2024 Chat Models: K = 4 to 5</text>
+  <text x="48" y="159" font-family="-apple-system, Inter, sans-serif" font-size="10.5" fill="#6b6356">Chat, math, code, multilingual, safety</text>
+  <line x1="48" y1="174" x2="252" y2="174" stroke="#ebe3d5" stroke-width="1" />
+  <text x="48" y="195" font-family="-apple-system, Inter, sans-serif" font-size="11.5" font-weight="700" fill="#9b3422">2026 Agent Flagships: K = 15 to 20</text>
+  <text x="48" y="214" font-family="-apple-system, Inter, sans-serif" font-size="10.5" fill="#4f483e">SWE repos, terminal, deep search,</text>
+  <text x="48" y="232" font-family="-apple-system, Inter, sans-serif" font-size="10.5" fill="#4f483e">vision tables, finance/law, character...</text>
+
+  <line x1="268" y1="172" x2="304" y2="172" stroke="#86663b" stroke-width="1.8" marker-end="url(#arr-g)" />
+
+  <!-- Step 2 -->
+  <rect x="308" y="88" width="268" height="168" rx="10" fill="#fffaf0" stroke="#c48a3a" stroke-width="1.6" />
+  <rect x="308" y="88" width="268" height="32" rx="10" fill="#f3dfc0" />
+  <text x="324" y="109" font-family="-apple-system, Inter, sans-serif" font-size="11.8" font-weight="700" fill="#7c4f13">Headcount Floor: 2-3 Experts / Domain</text>
+  <text x="324" y="140" font-family="-apple-system, Inter, sans-serif" font-size="11" fill="#1f1b16">Shared infra absorbs GPUs and labeling ops,</text>
+  <text x="324" y="157" font-family="-apple-system, Inter, sans-serif" font-size="11" fill="#1f1b16">not domain-specific sandboxes and verifiers.</text>
+  <rect x="324" y="174" width="236" height="66" rx="8" fill="#ffffff" stroke="#e2cda8" stroke-width="1.2" />
+  <text x="336" y="196" font-family="-apple-system, Inter, sans-serif" font-size="10.5" font-weight="700" fill="#9b3422">15 domains × (2-3 experts + 3-4 interns)</text>
+  <text x="336" y="216" font-family="-apple-system, Inter, sans-serif" font-size="10.5" font-weight="700" fill="#1f1b16">= 75-105 core researchers (+ vendors)</text>
+  <text x="336" y="232" font-family="-apple-system, Inter, sans-serif" font-size="9.8" fill="#6b6356">Breaks single-room small-core coordination</text>
+
+  <path d="M 442 256 L 442 292" fill="none" stroke="#b94a34" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-r)" />
+  <path d="M 576 146 L 616 146" fill="none" stroke="#2f6b9a" stroke-width="1.8" marker-end="url(#arr-ok)" />
+  <path d="M 576 204 L 616 204" fill="none" stroke="#2f6b9a" stroke-width="1.8" marker-end="url(#arr-ok)" />
+
+  <!-- Two Escape Paths -->
+  <rect x="620" y="88" width="308" height="104" rx="10" fill="#ffffff" stroke="#8eb1cc" stroke-width="1.5" />
+  <rect x="620" y="88" width="308" height="30" rx="10" fill="#eef4f9" />
+  <text x="636" y="108" font-family="-apple-system, Inter, sans-serif" font-size="11.8" font-weight="700" fill="#1e496b">Path A (Lower Coherency β): MOPD</text>
+  <text x="636" y="136" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#1f1b16">Let 15 domain pods train isolated RL teachers,</text>
+  <text x="636" y="154" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#1f1b16">then fuse on student rollouts via prompt routing.</text>
+  <text x="636" y="176" font-family="-apple-system, Inter, sans-serif" font-size="10" fill="#2f6b9a">Cost: multi-teacher prefill fleet + same-origin lock</text>
+
+  <rect x="620" y="206" width="308" height="104" rx="10" fill="#ffffff" stroke="#8ab89f" stroke-width="1.5" />
+  <rect x="620" y="206" width="308" height="30" rx="10" fill="#edf7f1" />
+  <text x="636" y="226" font-family="-apple-system, Inter, sans-serif" font-size="11.8" font-weight="700" fill="#1d5437">Path B (Shrink Scope K): Post-Post-Training</text>
+  <text x="636" y="254" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#1f1b16">Skip the 15-domain flagship race; start from open</text>
+  <text x="636" y="272" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#1f1b16">post-trained weights and specialize K = 1 to 2 verticals.</text>
+  <text x="636" y="294" font-family="-apple-system, Inter, sans-serif" font-size="10" fill="#3c8a60">Examples: Harvey Tenet (legal), Mercor + SkyRL</text>
+
+  <!-- Failure Branch -->
+  <rect x="32" y="298" width="544" height="114" rx="10" fill="#fdf2ef" stroke="#d98c7a" stroke-width="1.5" stroke-dasharray="6 4" />
+  <text x="48" y="322" font-family="-apple-system, Inter, sans-serif" font-size="12" font-weight="700" fill="#9b3422">Failure Modes Without Structural Decoupling</text>
+  <text x="48" y="345" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#5e3228">1. Cap headcount to protect merge speed: trunk stays clean, but long-tail agent domains fall behind.</text>
+  <text x="48" y="367" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#5e3228">2. Staff all 15 pods for full coverage: even lean startups cross the USL peak into big-tech merge queues.</text>
+  <text x="48" y="389" font-family="-apple-system, Inter, sans-serif" font-size="10.8" fill="#5e3228">Takeaway: slow merges stem not just from bureaucracy, but from forcing K domains into one weight trunk.</text>
+
+  <!-- Bottom Right -->
+  <rect x="620" y="326" width="308" height="86" rx="10" fill="#f7f6f2" stroke="#d8cebc" stroke-width="1.3" />
+  <text x="636" y="349" font-family="-apple-system, Inter, sans-serif" font-size="11.5" font-weight="700" fill="#1f1b16">Org-Design Boundary</text>
+  <text x="636" y="369" font-family="-apple-system, Inter, sans-serif" font-size="10.5" fill="#4f483e">Shared data ops and rollout infra remove execution</text>
+  <text x="636" y="387" font-family="-apple-system, Inter, sans-serif" font-size="10.5" fill="#4f483e">drag, yet cannot erase 15-way pattern coupling.</text>
+</svg>
