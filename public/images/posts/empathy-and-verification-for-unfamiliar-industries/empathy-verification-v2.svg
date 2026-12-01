@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 388" width="960" height="388" role="img" aria-label="理解陌生行业：认知结构、同理心与验证的循环">
+  <defs>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" />
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e6f56" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="388" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="700" fill="#1f1b16">看懂陌生行业的两步循环：同理心与验证</text>
+  <text x="32" y="60" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" fill="#6b6356">经验判断绕不开人的认知结构，先还原对方处境，再拿现实反驳自己的猜想</text>
+
+  <!-- Feedback loop at top -->
+  <path d="M 768 114 L 768 84 L 418 84 L 418 110" fill="none" stroke="#2e6f56" stroke-width="1.8" marker-end="url(#arr-sage)" />
+  <rect x="506" y="72" width="174" height="24" rx="12" fill="#e7f3ee" stroke="#9ec7b6" stroke-width="1" />
+  <text x="593" y="88" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="600" fill="#235743">拿新证据修改判断</text>
+
+  <!-- Box 1 -->
+  <rect x="32" y="114" width="212" height="120" rx="10" fill="#ffffff" stroke="#d8cebc" stroke-width="1.5" />
+  <rect x="32" y="114" width="212" height="32" rx="10" fill="#f3ecde" />
+  <text x="48" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#7c5422">1. 人的认知结构</text>
+  <text x="48" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">看到的是自己过滤后的切片，</text>
+  <text x="48" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">先把事实和脑补分开放。</text>
+  <text x="48" y="218" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#6b6356">起点：承认自己有盲区</text>
+
+  <line x1="244" y1="174" x2="276" y2="174" stroke="#86663b" stroke-width="1.8" marker-end="url(#arr-amber)" />
+
+  <!-- Box 2 -->
+  <rect x="280" y="114" width="286" height="120" rx="10" fill="#fffaf0" stroke="#c48a3a" stroke-width="1.6" />
+  <rect x="280" y="114" width="286" height="32" rx="10" fill="#f3dfc0" />
+  <text x="296" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#7c4f13">2. 同理心：还原对方处境</text>
+  <text x="296" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">先假定对方不糊涂，补全三件事：</text>
+  <text x="296" y="192" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#7c4f13">具体目标 · 角色关系 · 历史包袱</text>
+  <text x="296" y="218" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#6b6356">诊断起点，不代表现状天然合理</text>
+
+  <line x1="566" y1="174" x2="598" y2="174" stroke="#2f6b9a" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <!-- Box 3 -->
+  <rect x="602" y="114" width="326" height="120" rx="10" fill="#f4f8fc" stroke="#2f6b9a" stroke-width="1.6" />
+  <rect x="602" y="114" width="326" height="32" rx="10" fill="#dce9f5" />
+  <text x="618" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#1f4e75">3. 验证：拿现实反驳猜想</text>
+  <text x="618" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">写出能被打脸的预测（如最小试点），</text>
+  <text x="618" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">看结果前留下原始记录，防改写记忆。</text>
+  <text x="618" y="218" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#4f677d">猜错了才能定位漏掉的条件</text>
+
+  <!-- Trap A -->
+  <path d="M 138 234 L 138 274" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="32" y="278" width="424" height="84" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="48" y="304" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#9b3422">缺同理心：停在贴标签</text>
+  <text x="48" y="328" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#3a2a26">遇到反常就怪对方短视或流程烂，看不到真正卡住的环节，</text>
+  <text x="48" y="348" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#6b524c">外行想出来的改法推不动。</text>
+
+  <!-- Trap B -->
+  <path d="M 526 234 L 526 274" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="488" y="278" width="440" height="84" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="504" y="304" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#9b3422">缺验证：滑向事后圆谎</text>
+  <text x="504" y="328" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#3a2a26">买叫有远见，不买叫怕风险，怎么说都圆得过去，</text>
+  <text x="504" y="348" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#6b524c">判断永远不会被现实修正。</text>
+</svg>

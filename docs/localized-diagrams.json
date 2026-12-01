@@ -258,15 +258,9 @@
     "targetHash": "bee08a2a95916c9c0e91ce6bcd901362746a9acb641baf07fd203c77bba882b3"
   },
   {
-    "source": "/images/posts/empathy-and-verification-for-unfamiliar-industries/situational-modeling-loop.svg",
-    "target": "/images/posts/empathy-and-verification-for-unfamiliar-industries/situational-modeling-loop-en.svg",
-    "sourceHash": "1d2e619b3d34ae497dc336e70d431a97bc36b3130512237516b945836bde39d7",
-    "targetHash": "5e6876aad5f45e71f6f237722c3a56f3479f4f3b90120ad823ba77e05bd1a625"
-  },
-  {
-    "source": "/images/posts/empathy-and-verification-for-unfamiliar-industries/ai-tool-situation-gap.svg",
-    "target": "/images/posts/empathy-and-verification-for-unfamiliar-industries/ai-tool-situation-gap-en.svg",
-    "sourceHash": "6c777610c8b579218d7bc29beb77f18f934c3d6ed123f400300ac2c281199d28",
-    "targetHash": "bf70e46cdfe987f1763a049ff276784a04d24894d9d98e9680a696f82c9913fb"
+    "source": "/images/posts/empathy-and-verification-for-unfamiliar-industries/empathy-verification-v2.svg",
+    "target": "/images/posts/empathy-and-verification-for-unfamiliar-industries/empathy-verification-v2-en.svg",
+    "sourceHash": "b24137b23ba00ca0e44466ef9ac0277a8f8aaf256aa92602a5441fef23c49798",
+    "targetHash": "3929f30848b95b06b0ea76918a6c857d0a8a2ce4f4d071a18a85b1c282f281d7"
   }
 ]

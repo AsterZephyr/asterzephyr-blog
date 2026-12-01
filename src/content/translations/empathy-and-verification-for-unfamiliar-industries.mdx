@@ -1,114 +1,70 @@
 ---
-title: "Understanding Unfamiliar Industries: Cognitive Structure, Empathy, and Verification"
-summary: "Every empirical judgment passes through human perception, concepts, and synthesis. Understanding an unfamiliar industry comes down to two actions: using cognitive empathy to build a situational model, and using falsifiable verification to test it against reality."
+title: "Understanding Unfamiliar Industries: Empathy and Verification"
+summary: "Every empirical judgment passes through human perception, understanding, and synthesis. Making sense of an unfamiliar industry comes down to two habits: using empathy to rebuild the other side's context, and using verification to correct your own judgment."
 sourceFile: "empathy-and-verification-for-unfamiliar-industries.mdx"
-sourceHash: "9eb8c0c5dcd21fe6e557d3e217c17791ee23f4b62ba39f5183adca03d8ab2bf1"
+sourceHash: "dddaddede4ae9b31cfa23364fbd57895ecd9ffcc187b837c85d0727973281621"
 draft: false
 ---
 
 import TechGraph from '../../components/blog/TechGraph.astro'
-import Comparison from '../../components/blog/Comparison.astro'
-import Steps from '../../components/blog/Steps.astro'
-import StepItem from '../../components/blog/StepItem.astro'
 
-When entering an unfamiliar industry, an outsider can quickly spot obvious inefficiencies and propose clean fixes, only to watch those fixes stall in practice. The root cause sits at an earlier epistemological layer: **every empirical judgment and grasp of an object must pass through human perception, understanding, and synthesis.**
+Step into an unfamiliar industry, and an outsider can spot flaws almost immediately. Clever fixes come to mind just as fast, yet almost none of them move once you try to apply them.
 
-What we see is always a slice filtered through our own default premises. Everyone inside the industry operates the same way, making decisions inside their own information boundaries, goals, and constraints. To break down an unfamiliar industry with limited information, the work comes down to two things: use **empathy** to reconstruct the situational model of the people and system involved, then use **verification** to expose that model to refutation.
+**Every empirical judgment and grasp of an object must pass through human perception, understanding, and synthesis.** What we see is never the industry itself, only a slice filtered by our own experience. People inside the industry work the same way, choosing inside their own view, goals, and limits.
 
-This note focuses strictly on this general cognitive method. It leaves out industry financial models, strategic frameworks, and interpersonal communication tactics.
+Working out how an unfamiliar industry runs with limited information comes down to two things: **empathy** and **verification**. The first rebuilds the environment the other side sits in, and the second lets reality correct your judgment.
 
 <TechGraph
-  src="/images/posts/empathy-and-verification-for-unfamiliar-industries/situational-modeling-loop-en.svg"
-  title="SITUATIONAL MODELING & REFUTATION"
-  caption="Cognition cannot bypass human mental structure: skipping empathy leaves you labeling outsiders as irrational, while skipping verification turns reasoning into post-hoc rationalization."
+  src="/images/posts/empathy-and-verification-for-unfamiliar-industries/empathy-verification-v2-en.svg"
+  caption="Cognition cannot bypass human mental structure: without empathy you stop at labels, and without verification you slip into hindsight stories."
 />
 
-## Separate Observed Facts from Hidden Premises
+## Separate Facts from What You Filled In
 
-Take a common teaching scenario: an AI tool cuts the time a product manager spends writing a requirements document from two days to two hours, yet the company's manager still refuses to pay for it.
+Take a familiar case: an AI tool cuts the time a product manager spends writing a spec from two days to two hours, yet the boss still will not pay for it.
 
-At first glance, that decision looks irrational. If an employee finishes work faster, the company should get more value. That single sentence mixes two different layers. The employee drafts specs faster; that is an accepted fact in the scenario. Faster individual drafting creates more value for the firm; that is an inference my mind silently filled in.
+The instant reaction is that this makes no sense. Faster employees should bring more value to the company. That single thought mixes two separate things. Spec drafting got faster, which is a plain fact in front of us. Faster individual drafting creates more company value, which is a causal link my own mind quietly filled in.
 
-In *Critique of Pure Reason*, Kant divides empirical knowledge into sensory intuition, concepts of understanding, and synthesis. In everyday judgment, this means the mind fills causal gaps in fractions of a second. I noted a similar point in my notes on [*Ultimate Questions*](/blog/终极问题-一个哲学家在八十岁后对人类处境的诚实审视/): people struggle to tolerate missing puzzle pieces and rush to complete the picture. The first step in dissecting an unfamiliar industry is slowing down that instant inference to separate observed facts from premises we inserted ourselves.
+The mind does this well. Given a few scattered pieces, it fills the missing logic in a split second. I wrote down a similar point in my notes on [*Ultimate Questions*](/blog/终极问题-一个哲学家在八十岁后对人类处境的诚实审视/): people hate leaving gaps in a puzzle and rush to make the story whole. The first step into a new field is slowing that reflex down to see which pieces you observed and which premises you inserted yourself.
 
-## Empathy: Reconstructing the Other Side's Situation
+## Empathy: Assume First That They Have Reasons
 
-Since cognition cannot bypass human mental structure, stepping beyond my own lens requires rebuilding the other side's structure. Karl Popper called this method Situational Analysis in the philosophy of social science. It begins with a diagnostic rule, the rationality principle: assume first that the other person responded appropriately to their own goals, information, and constraints.
+Since everyone lives inside their own mental structure, getting past mine means rebuilding theirs. Karl Popper called this situational analysis, and its starting point is simple: assume the other person made a sensible choice inside their own situation.
 
-Empathy here means cognitive perspective-taking, distinct from emotional empathy. In negotiation experiments, Galinsky et al. (2008) found that emotional resonance often leads to misjudgment or excessive concessions in complex decisions, whereas cognitive perspective-taking helps people uncover hidden interests and workable trade-offs. Sitting in someone else's chair while keeping my own information and values still runs my own default assumptions.
+Empathy here means thinking from their seat, distinct from emotional sympathy. Emotional sympathy can cloud hard choices or push you into bad compromises; carrying your own facts and values into someone else's chair only confirms what you already thought. A better move is following the clash with reality: if the boss's refusal contradicts my intuition, my model is probably missing a condition.
 
-Returning to the teaching scenario, when the manager's refusal clashes with my expectation, I assume my model missed a condition and rebuild the situation across three layers:
+Going back to the example, pulling on that thread usually exposes three layers you did not see at first.
 
-- **Individual objective function**, look past broad answers like "making money" or "improving efficiency" and ask which specific metric the person wants to move right now. A product manager tracks time per document, while a project lead tracks total delivery schedule. The same company watches delivery capacity during rapid growth and watches short-term cash outflow when liquidity tightens, leading to opposite choices on the same tool at different stages.
-- **System coupling**, listing what employees and managers think separately still leaves the outcome unexplained. You have to connect the roles. If engineering capacity is the real bottleneck, drafting specs ten times faster does not move the ship date. Even if the product manager spends two saved hours on user research, the gain still depends on access to users, authority to shift tasks, and a team able to act on the findings. One person's output feeds another's input, and one person's gain can create coordination costs for someone else.
-- **Historical constraints**, an inefficiency obvious to an outsider was probably noticed long ago by people inside the field. As G. K. Chesterton wrote in *The Thing*, before clearing away an apparently useless fence, figure out why it was built. The cause that created a problem and the constraint that keeps it unsolved are often different things. Heavy manual work may have started from weak tooling. When AI can handle part of that work and the manual work remains, the blocker may be existing workflows, departmental ownership, high switching costs, or a problem that weighs less inside the business than an outsider expects.
+Start with the concrete goal. Skip broad answers like "making money" or "higher efficiency" and ask which specific number they care about moving today. A product manager watches how long one spec takes, while a project lead watches whether the release ships sooner. The same company chases delivery speed while growing fast, and cuts near-term spend when cash gets tight. The same tool gets opposite answers at different stages.
 
-<TechGraph
-  src="/images/posts/empathy-and-verification-for-unfamiliar-industries/ai-tool-situation-gap-en.svg"
-  title="SINGLE-CASE BREAKDOWN"
-  caption="Placing faster staff work inside three situational layers exposes the gap between individual time saved and company budget, and points straight to the next test."
-/>
+Next, look at how roles connect. Listing what employees and managers think separately still leaves the puzzle unsolved because their work is linked. If engineering capacity is the bottleneck, ten-times-faster specs still will not move the ship date. Even if two saved hours go into user interviews, that only pays off if the company grants user access, allows task shifts, and has a team able to act on what comes back. One person's output feeds another's input, and saving time in one seat can add coordination work in another.
 
-## Verification: Keeping Empathy from Becoming Rationalization
+Finally, look at legacy baggage. An inefficiency obvious to an outsider was probably noticed years ago by people who have worked in the field for a decade. What caused a problem in the first place and what keeps it around today are often different things. Heavy manual work may have started when tools were weak. When AI can handle part of it and the manual work stays, the real blocker may be old workflows, team boundaries, switching costs, or the plain fact that the issue ranks low in the broader business. Until you know why an apparently useless fence was put up, you cannot tell whether it is safe to take down today.
 
-Empathy alone is risky. Human understanding is skilled at inventing stories, and more background knowledge makes it easier to explain opposite outcomes equally well. If a manager buys an AI tool, we say they see long-term value; if they refuse, we say they worry about business uncertainty. Critics of Popper flagged the same trap: if you treat "the actor must have a good reason" as immune to challenge, the rationality principle collapses into a tautology that fits every outcome.
+## Verification: Keep Yourself from Explaining Everything Away
 
-Any reconstructed situation stays a conjecture until it passes two checks.
+Empathy on its own carries a real risk. People are good at inventing reasons, and the more experience you have, the easier it gets to make opposite outcomes sound equally smart. If the boss buys the AI tool, you call it vision; if they refuse, you call it caution about operational risk. When you can explain any outcome equally well, your analysis has told you nothing.
 
-First, **turn the model into a prediction that can fail**. Staying with the same scenario, if I conclude the manager refuses to pay because introducing a new tool at scale might disrupt current operations, I can push one step further: offer a low-cost, small-scope pilot that leaves existing workflows untouched and allows easy exit. Under my hypothesis, willingness to try should rise. If the manager still shows no interest, the hypothesis is refuted, and I need to recheck whether I misread the objective function or missed another constraint.
+Any picture rebuilt through empathy is still just a guess until reality pushes back against it.
 
-Second, **write down the initial judgment before gathering new evidence**. Baruch Fischhoff's (1975) work on hindsight bias shows that once people learn an outcome, they overestimate how predictable it was and quietly rewrite what they remember thinking beforehand. Logging the original reasoning chain beforehand makes it possible to pinpoint later whether the error came from missing facts, the wrong objective function, or an overlooked constraint.
+The fix is direct: turn the guess into a prediction that can fail. Staying with the same case, if I guess the boss refuses because a new tool might disrupt current operations, I can push one step further. Offer a low-cost, small-scope pilot that leaves existing workflows alone and allows easy exit. Under my guess, interest should rise. If they still do not care, my guess failed, and I need to recheck whether I misread their goal or missed another limit.
 
-This also marks the boundary of the rationality principle. Assuming the other side has reasons is a starting diagnostic tool to force a complete search for external constraints, not a defense of a broken status quo. Once goals, system links, and historical constraints have been checked and tested, if the current practice still fails to hold up, then real cognitive lag or entrenched interests are on the table. For an outsider, that gap is often where real opportunity sits.
+Before gathering new information, write your initial judgment down. Once people learn the outcome, memory quietly shifts and convinces them they saw it coming all along. Keeping that original note lets you check later where you went wrong: missing facts, the wrong goal, or an overlooked limit.
 
-<Comparison
-  leftLabel="Situational Modeling + Verification"
-  rightLabel="Snap Labels / Post-Hoc Stories"
-  left={{
-    title: "Iterative Path",
-    items: [
-      "Write observed facts separately from inferred causal links",
-      "Reconstruct objective functions, system coupling, and historical constraints",
-      "Log a falsifiable prediction beforehand and test it with a small pilot or new data",
-      "When a prediction fails, locate the missed goal or constraint and revise the model"
-    ]
-  }}
-  right={{
-    title: "Common Failure Path",
-    items: [
-      "Step into someone else's role while keeping your own values and assumptions",
-      "List each role's opinion without mapping inputs, outputs, or shifted costs",
-      "Blame unexpected behavior on shortsighted leaders or broken habits",
-      "Invent neat explanations after the fact without recording initial claims"
-    ]
-  }}
-/>
+One boundary matters here. Assuming the other side has reasons is a starting diagnostic tool to make sure you uncover external limits, not a claim that the current setup deserves to stay. Only after goals, role links, and legacy constraints have been checked and tested, if the status quo still fails to hold up, can you conclude the other side is genuinely stuck. For an outsider, real openings usually sit right there.
 
-## Daily Practice
+## Putting It to Work
 
-Reasoning does not replace domain experience. Because personal knowledge and division of labor always have limits, empathy narrows where to look and verification fills in the missing facts. Any confusing decision at work works as practice:
+Reasoning cannot replace domain experience. Because each person's role and knowledge always have limits, this habit narrows where to look so you know what to ask next and whom to check with.
 
-<Steps>
-  <StepItem title="Separate facts from default premises">
-    Before judging a puzzling decision, write down confirmed facts separately from the causal links your mind filled in.
-  </StepItem>
-  <StepItem title="Map the three situational layers">
-    Note each key role's objective function, authority, and risk; connect whose output affects whom; ask what past fixes were tried and where they stalled.
-  </StepItem>
-  <StepItem title="Log one falsifiable prediction beforehand">
-    Before asking people or pulling data, record how the other side should respond to a specific small proposal if your model holds.
-  </StepItem>
-  <StepItem title="Review against the original record">
-    Once results arrive, check your initial note to see whether you lacked information, misread a goal, or missed a constraint, then fix that specific link next time.
-  </StepItem>
-</Steps>
+Next time a decision at work makes no sense, hold off on judging and write three lines on paper: what facts I actually saw, what goal and limits the other side may be working inside, and what should happen next if my guess holds. Check those lines against real feedback a few days later. After a few rounds, reading an unfamiliar business gets much faster.
 
 ## Sources and Influences
 
-This note was prompted by a talk from Douyin creator "叫我 Ryder 就好" on breaking down how unfamiliar industries operate, then rewritten around my own framing of cognitive structure, empathy, and verification. It also draws on the following primary sources:
+This note grew out of a talk by Douyin creator "叫我 Ryder 就好" on reading unfamiliar industries, rewritten around my own framing, and draws on the following sources:
 
-- [Immanuel Kant, *Critique of Pure Reason* (Stanford Encyclopedia of Philosophy: Kant's Transcendental Idealism)](https://plato.stanford.edu/entries/kant-transcendental/)
-- [Karl Popper, Situational Analysis and the Rationality Principle (Stanford Encyclopedia of Philosophy: Karl Popper)](https://plato.stanford.edu/entries/popper/)
-- [Galinsky, Maddux, Gilin & White (2008): *Why It Pays to Get Inside the Head of Your Opponent*, *Psychological Science*](https://pubmed.ncbi.nlm.nih.gov/18399891/)
-- [Fischhoff (1975): *Hindsight Is Not Equal to Foresight*, *Journal of Experimental Psychology*](https://doi.org/10.1037/0096-1523.1.3.288)
+- [Immanuel Kant, *Critique of Pure Reason* (SEP: Kant's Transcendental Idealism)](https://plato.stanford.edu/entries/kant-transcendental/)
+- [Karl Popper, Situational Analysis and the Rationality Principle (SEP: Karl Popper)](https://plato.stanford.edu/entries/popper/)
+- [Galinsky et al. (2008): Perspective-Taking vs. Emotional Empathy (*Psychological Science*)](https://pubmed.ncbi.nlm.nih.gov/18399891/)
+- [Fischhoff (1975): Hindsight Bias (*Journal of Experimental Psychology*)](https://doi.org/10.1037/0096-1523.1.3.288)
 - G. K. Chesterton (1929): *The Thing*, Chapter 4 ("The Drift from Domesticity")
