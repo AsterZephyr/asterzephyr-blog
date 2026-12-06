@@ -1,0 +1,19 @@
+worktree:
+  sharedDirectories:
+    - node_modules
+scripts:
+  setup: |
+    if [ ! -e node_modules ]; then
+      if [ -L node_modules ]; then
+        rm -f node_modules
+      fi
+      npm ci --prefer-offline
+    elif [ -f "$ORCA_ROOT_PATH/package-lock.json" ] && [ -f "package-lock.json" ]; then
+      if ! cmp -s "$ORCA_ROOT_PATH/package-lock.json" "package-lock.json"; then
+        if [ -L node_modules ]; then
+          rm -f node_modules
+        fi
+        npm ci --prefer-offline
+      fi
+    fi
+setupAgentStartupPolicy: wait-for-setup
