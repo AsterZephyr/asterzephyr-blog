@@ -1,0 +1,330 @@
+---
+title: "FlashQLA: How Linear Attention Parallelizes 1M-Token Contexts"
+date: 2026-12-07
+tags:
+  - 技术报告解读
+  - 系统与工程
+category: "技术分享"
+summary: "Gated DeltaNet cuts compute to linear complexity, yet inter-chunk state dependencies leave most GPU SMs idle on long contexts with small batches or few heads per GPU. Naive context parallelism spends 50.8% of forward time on boundary preprocessing. This post breaks down how FlashQLA cuts that overhead through decay-aware truncation, Auto CP, Dual CP, and kernel co-design, then checks official H200 and RTX PRO 6000 negative cases plus NVIDIA's cuDNN paper to map where it pays off on 1M-context hybrid models."
+sourceFile: "flashqla-线性注意力百万上下文并行.mdx"
+sourceHash: "bf55bd117efffbdf2201766ff2e23389f822555d9bb6c0c1c9ab103770c442f2"
+---
+
+import Callout from '../../components/blog/Callout.astro'
+import Figure from '../../components/blog/Figure.astro'
+import TechGraph from '../../components/blog/TechGraph.astro'
+import Steps from '../../components/blog/Steps.astro'
+import StepItem from '../../components/blog/StepItem.astro'
+import FlashQlaWaveLab from '../../components/blog/FlashQlaWaveLab.astro'
+
+> Primary paper: *FlashQLA: Efficient Context Parallelism for Gated DeltaNet*, Xi Lin et al. (15 authors, Zhejiang University & Alibaba Token Hub), `arXiv:2611.32039v1`, submitted 2026-11-24 (cover date 2026-11-25), 22 pages including Appendices A to E.<br />
+> [arXiv](https://arxiv.org/abs/2611.32039) · [QwenLM/FlashQLA](https://github.com/QwenLM/FlashQLA) (checked at `ba07c78`, 2026-12-02; `v0.1.4` at `be1dd8e`) · [Earlier Technical Blog](https://qwen.ai/blog?id=flashqla)<br />
+> Counterpoint reference: NVIDIA *cuDNN Linear Attention* (`arXiv:2611.36424v2`, published 2026-11-26, updated 2026-11-30). Written on 2026-12-07. All measured figures come from the two papers, official repository logs, and public model configs; teaching examples and Amdahl derivations are labeled explicitly.
+
+Linear attention lowers compute complexity from quadratic to linear in sequence length, but linear FLOPs do not automatically fill a modern GPU. In Gated DeltaNet (GDN), chunked training and prefill turn intra-chunk work into dense matrix multiplications, while consecutive chunks remain linked by a sequential state dependency (autoregressive decode emits one token at a time, is bound by memory bandwidth, and has no sequence length to split, so it sits outside this scope). When a GPU serves a handful of long prompts or runs high tensor parallelism (TP) with few heads per device, most streaming multiprocessors (SMs) sit idle.
+
+Context parallelism (CP) recovers concurrency by slicing the sequence into partitions, yet each partition needs the exact hidden state produced by everything before it. On eight GPUs at 1M tokens, boundary-state preprocessing takes **50.8%** of forward execution time in Flash Linear Attention's (FLA `v0.5.1`) KCP (Kimi K3's inter-card context parallelism). FlashQLA speeds this up along three lines: truncating historical scans per head based on gate decay, sharing one summary preparation pass across intra-card and inter-card CP (Dual CP), and picking partition lengths around GPU execution-wave boundaries (Auto CP). Even so, operator speedups do not scale one-to-one into whole-model latency: on real `Qwen3.8-2.4T-A95B` 32K TP8 workloads, GDN forward accelerates by **3.25x**, while full-model time to first token (TTFT) drops by roughly **5%**, bounded by GDN's share of total runtime.
+
+If you want the architectural background on why Qwen mixes GDN with sparse full attention, read [Qwen3.8-Flash-Next Architecture Deep Dive](/blog/qwen38-next-技术报告深读) (which briefly mentions an earlier FlashQLA release). For the basic affine state-composition derivation across devices, see the context-parallelism section in [Kimi K3 Technical Report Deep Dive](/blog/kimi-k3-技术报告深读). To stay focused on scheduling and kernel boundaries, four topics are deliberately out of scope here: re-running GDN vs. full-attention architecture ablations, teaching TileLang syntax, reviewing `Qwen4-35B-A3B` capability benchmarks, and guessing undisclosed cuDNN assembly internals.
+
+## Why Linear Attention Starves SMs and Why KCP Spends Half Its Time Preprocessing
+
+Chunked GDN groups 64 consecutive tokens into a chunk and uses the extended WY representation (a factorization that turns sequential intra-chunk updates into dense matrix multiplications) to parallelize work inside each chunk. Across chunks, however, the recurrent state stays strictly sequential: chunk `c` cannot finish until chunk `c - 1` hands over its final state.
+
+Large-batch training hides this chain because every sequence and every head gets its own thread block (CTA), giving `batch * heads` parallel tasks. Long-context serving and high-TP training break that assumption. Take a single 32K prompt running under 8-way TP with 16 heads per GPU: the GPU receives just 16 CTAs. On an H200 with 132 SMs, or a GB200 with 148 to 152 SMs (the NVIDIA cuDNN paper profiles a 152-SM GB200), almost 90% of the chip sits idle waiting on those 16 serial chains.
+
+To put idle SMs to work, the sequence itself has to be split into parallel partitions. The catch is that later partitions do not know their incoming state yet. Kimi K3's KCP solves this in two preprocessing phases. First, every partition runs in parallel assuming a zero initial state, recording two compact summaries: the terminal state produced from zero, and the combined shrink-and-rotate transform that the partition applies to any incoming state. Second, a short sequential pass chains those per-partition summaries in order to reconstruct the true entry state of every partition. Once every partition has its true entry state, the third stage runs the main computation in parallel across all partitions.
+
+A 1D scalar teaching example lets you trace this rule in ten seconds (real GDN states and transitions are matrices; shrinking them to single numbers here only exposes the composition rule). Suppose a sequence splits into two partitions: Partition 1 starts from zero and ends at `2`; Partition 2 starts from zero and ends at `3`, while scaling any incoming state by `0.5`. Adding the two zero-state outputs directly gives `2 + 3 = 5`, which is wrong. The true output scales Partition 1's exit state `2` by Partition 2's transition `0.5` and adds Partition 2's own contribution `3`, giving `0.5 * 2 + 3 = 4`.
+
+In the paper's notation (Eq. 8 to 11), the matrix version has the exact same affine form. Let chunk size be $$C = 64$$, chunk state be $$S_{[c]}$$, chunk keys be $$K_{[c]}$$, cumulative diagonal decay be $$\Gamma_{[c]}$$, and extended WY auxiliaries be $$U_{[c]}$$ and $$W_{[c]}$$. Each chunk transforms its incoming state as:
+
+```math
+\begin{aligned}
+S_{[c]} &= M_{[c]} S_{[c-1]} + E_{[c]} \\
+M_{[c]} &:= \gamma_{[c],C} \left(I - K_{[c]}^{\top}\Gamma_{[c]}^{-1} W_{[c]}\right), \quad E_{[c]} := \gamma_{[c],C} K_{[c]}^{\top}\Gamma_{[c]}^{-1} U_{[c]}
+\end{aligned}
+```
+
+Here $$M_{[c]}$$ propagates the incoming state through chunk $$c$$, $$E_{[c]}$$ is the chunk-local contribution independent of that state, and $$\gamma_{[c],C}$$ is the total scalar decay across the chunk. When $$L$$ chunks are divided into $$N$$ partitions where partition $$i$$ holds $$l_i$$ chunks, summary preparation runs a zero-initialized rollout ($$\tilde{S}^{(i)}_{[0]} = 0$$) on each partition in parallel to compute its zero-state terminal $$\tilde{S}^{(i)}_{[l_i]}$$ and cumulative transition $$M^{(i)}_{[l_i \leftarrow 1]} = M^{(i)}_{[l_i]} \cdots M^{(i)}_{[1]}$$. Boundary correction then applies the affine relation across partitions in order:
+
+```math
+S^{(i)}_{[l_i]} = \tilde{S}^{(i)}_{[l_i]} + M^{(i)}_{[l_i \leftarrow 1]} S^{(i)}_{[0]}
+```
+
+Mapped back to the 1D example, Partition 2's incoming state `2` is $$S^{(2)}_{[0]}$$, its cumulative scale `0.5` is $$M^{(2)}_{[l_2 \leftarrow 1]}$$, its zero-state rollout `3` is $$\tilde{S}^{(2)}_{[l_2]}$$, and the reconstructed exit state `4` is $$S^{(2)}_{[l_2]}$$.
+
+The bottleneck sits right inside summary preparation. Computing both summaries requires scanning every chunk in each partition sequentially and multiplying transition matrices along the way, costing roughly as much work as the main forward pass itself. On eight GPUs with a 1M-token sequence, boundary-state preprocessing accounts for **50.8%** of FLA KCP's forward latency (§1 p. 1, §2.2 p. 4). Half of the speedup unlocked by parallelizing the sequence is immediately spent preparing the boundaries.
+
+## Decay-Aware Preparation: Truncating History per Head
+
+Standard preprocessing treats every attention head identically. Even if a head forgets everything older than a few hundred tokens, KCP still scans from the start of the partition to the end and accumulates the full transition matrix.
+
+In trained GDN models, decay gates vary sharply across heads. If a head attenuates older history down to near zero over the last thousand tokens, rolling out from zero over a short tail window right before the partition boundary yields nearly the exact same boundary state as scanning the entire partition, and eliminates the cumulative transition matrix altogether. Slower-decaying heads that genuinely retain long-range context keep full-history preparation and transition products. Splitting heads by their live forgetting speed cuts most of the wasted scan.
+
+Take a quick mental check. Suppose a head halves its carried state every chunk of 64 tokens (factor `0.5` per chunk), and we treat any cumulative decay below roughly 45 parts per million (`e^-10 ≈ 4.54e-5`) as negligible. Looking back 15 chunks (960 tokens), the cumulative decay is `0.5^15 ≈ 3.05e-5`, strictly below `4.54e-5`. If the preceding partition has 256 chunks (16,384 tokens), full preparation scans all 256 chunks and multiplies 256 transition matrices. With decay truncation, this head rolls out only the final 15 chunks from zero, skipping 241 chunks and the entire transition product.
+
+Paper Eq. (12) to (17) formalize this online rule. For head $$h$$ at boundary chunk $$c$$, FlashQLA sums log-decay gates backward to find the shortest window $$K_{c, h}$$ whose cumulative decay drops strictly below $$\mathrm{TOL} = e^{-10}$$, written as $$K_i$$ at partition $$i$$'s entry boundary:
+
+```math
+\begin{aligned}
+D_h(c - k + 1, c) &:= \prod_{r=c-k+1}^{c} \gamma_{[r],C,h} \\
+K_{c, h} &:= \min \{1 \le k \le c : D_h(c - k + 1, c) < \mathrm{TOL}\} \\
+\hat{S}^{(i)}_{[0]} &=
+\begin{cases}
+\tilde{S}^{(i-1)}_{[l_{i-1}], K_i}, & K_i \le K_{\max} \\
+\tilde{S}^{(i-1)}_{[l_{i-1}]} + M^{(i-1)}_{[l_{i-1}\leftarrow 1]} \hat{S}^{(i-1)}_{[0]}, & K_i > K_{\max}
+\end{cases}
+\end{aligned}
+```
+
+Here $$K_{\max}$$ equals the preceding partition length $$l_{i-1}$$. Matching the worked example: `0.5^15 ≈ 3.05e-5` is $$D_h$$, `15` chunks is $$K_i$$, and `256` chunks is $$K_{\max}$$. Whenever $$K_i \le K_{\max}$$, earlier partitions have already decayed below threshold, so FlashQLA approximates the boundary state directly with the truncated zero-state rollout $$\tilde{S}^{(i-1)}_{[l_{i-1}], K_i}$$. When $$K_i > K_{\max}$$, history crosses the partition boundary and the head falls back to full affine correction.
+
+To check how often short windows appear in real models, the authors measured `Qwen3.8-27B` and `Qwen3.8-2.4T-A95B` on 32K sequences at $$\mathrm{TOL} = e^{-10}$$.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig1-decay-distribution.png" alt="Paper Figure 1 showing per-layer fractions of GDN heads with decay windows below 1K, 2K, 8K, and 32K tokens on Qwen3.8-27B and Qwen3.8-2.4T-A95B at 32K length and TOL=e^-10, with 66.9% and 80.7% below 8K." caption="At TOL=e^-10, 66.9% of heads in Qwen3.8-27B and 80.7% in Qwen3.8-2.4T-A95B have decay windows under 8K tokens, which is why truncation removes most preprocessing work. Source: arXiv:2611.32039v1 Figure 1, PDF p. 5." />
+
+The same study also checked how much each head's window shifts across different inputs.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig2-decay-input-dependence.png" alt="Paper Figure 2 plotting geometric mean decay window sizes and plus-or-minus one standard deviation in log space across 24 sequences of 32K tokens for each GDN head." caption="Per-head decay windows vary noticeably across inputs, ruling out offline static head masks and requiring online log-gate prefix sums to compute K_i. Source: arXiv:2611.32039v1 Figure 2, PDF p. 5." />
+
+Because window sizes depend on the live prompt, FlashQLA computes $$K_i$$ online via a lightweight cumulative sum of existing log-decay gates rather than baking static masks offline.
+
+One mathematical condition sits underneath this truncation bound. Eq. (15) and (16) factor each chunk transition into scalar decay times a content matrix, $$M_{[c]} = \gamma_{[c],C} \bar{M}_{[c]}$$. Propagating the truncation error $$\Delta S_{[b-K_{b, h}]}$$ across the $$K_{b, h}$$ retained chunks from $$b - K_{b, h} + 1$$ to $$b$$ gives (note: printed Eq. 16 in the paper has an off-by-one lower index $$b - K_{b, h}$$; by Eq. 9 and Eq. 12 the $$K_{b, h}$$-chunk product starts at $$b - K_{b, h} + 1$$):
+
+```math
+\Delta S_{[b]} = \left(\prod_{c=b-K_{b, h}+1}^{b} \gamma_{[c],C}\right) \bar{M}_{[b]} \cdots \bar{M}_{[b-K_{b, h}+1]} \Delta S_{[b-K_{b, h}]}
+```
+
+The small scalar factor $$\mathrm{TOL} = e^{-10}$$ guarantees small boundary error only if the content product $$\bar{M}_{[b]} \cdots \bar{M}_{[b-K_{b, h}+1]}$$ does not amplify $$\Delta S$$. In GDN, every key is L2-normalized ($$\|k_t\|_2 = 1$$) and $$\beta_t \in (0, 1)$$, so each token step $$I - \beta_t k_t^\top k_t$$ is symmetric positive definite with eigenvalues in $$(0, 1]$$ and spectral norm at most 1. Their chunk product therefore satisfies $$\|\bar{M}_{[c]}\|_2 \le 1$$ (verified numerically alongside Eq. 30 to `1.11e-16` residual).
+
+<Callout type="warning" title="Untested Accuracy and Workload Boundaries">
+Even with contraction guaranteed in theory, the paper reports zero numerical error distributions, training loss comparisons, or long-context recall (such as NIAH) ablations for `TOL = e^-10`. Moreover, the synthetic benchmarks in §7.1 hardcode 75% strong-decay and 25% weak-decay heads. Early training checkpoints or slower-decay workloads (for instance, NVIDIA's cuDNN benchmark setting all decay gates to 1) will see far less truncation gain or none at all.
+</Callout>
+
+## Auto CP: Why Fixed Splits and SM-Only Heuristics Miss
+
+Once truncation cuts preprocessing cost, intra-card CP still faces a scheduling choice: how long should each partition be, and should intra-card CP run at all? Coarse partitions leave SMs underutilized; overly fine partitions inflate CTA launch overhead and stretch the sequential boundary-correction kernel (`correct_h`).
+
+GPUs dispatch thread blocks to SMs in discrete execution waves, creating step-function jumps in latency. On a 132-SM GPU, 132 CTAs finish in one wave. Nudge the partition length slightly smaller to produce 140 CTAs, and the extra 8 blocks spill into a second wave while 124 SMs sit idle waiting for the tail. Exhaustively benchmarking every supported partition length online is too slow, so Auto CP probes only candidate lengths sitting near whole-wave boundaries (1 wave, 2 waves, 3 waves), scores them with a tiny linear model, and compares the best CP option against no-CP.
+
+Auto CP executes in three steps. First, each kernel family is modeled as a linear function of its launch shape (Eq. 18 to 20):
+
+```math
+\hat{t}_\kappa(x) = a_\kappa d_\kappa(x) + b_\kappa R_\kappa(x) + c_\kappa, \qquad \widehat{T}(x) = \sum_{\kappa \in \mathcal{K}(x)} \hat{t}_\kappa(x)
+```
+
+Here $$R_\kappa(x)$$ is the total CTA count (capturing launch and scheduling overhead), and $$d_\kappa(x)$$ is the critical schedule depth: the makespan obtained by greedily assigning each CTA's step count to the least-loaded SM. Coefficients $$a_\kappa, b_\kappa, c_\kappa$$ are fitted offline via least squares per kernel family and architecture, stored in `coefs/<arch>.csv`.
+
+Second, wave-aware search (Eq. 21 to 22) targets partition lengths that approximately fill $$w$$ execution waves for a batch of $$B$$ sequences with lengths $$L_b$$ chunks, $$H$$ heads, and $$N_{\text{sm}}$$ SMs:
+
+```math
+l_{\max}^{(w)} \approx \frac{H \sum_{b=1}^{B} L_b}{w N_{\text{sm}}}
+```
+
+Plug in `Qwen3.8-2.4T-A95B` TP8 on a single 32K sequence (`B = 1`, `H = 16`, `L = 512` chunks) on a 132-SM H200: `w = 1` gives $$l_{\max}^{(1)} \approx 16 \times 512 / 132 \approx 62$$ chunks, so Auto CP evaluates nearby supported lengths such as 64 chunks instead of sweeping dozens of poor points. In the repository code, `autocp.decide()` runs on CPU purely from shape metadata (chunk counts, `H`, `N_sm`), requiring no device-to-host sync and remaining compatible with CUDA Graphs (passing the gate tensor `g` optionally enables warmup-aware preparation depth).
+
+Third comes enablement. Paper Eq. (23) enables CP whenever $$\widehat{T}(x(l_{\max}^*)) < \widehat{T}(x_\varnothing)$$. Checking `QwenLM/FlashQLA` (`autocp/README.md`, commit `ba07c78`) reveals a practical **5% safety margin** in shipping code: CP activates only when $$T_{\text{cp}} < T_{\text{nocp}} \cdot (1 - 0.05)$$, filtering out marginal wins that runtime jitter could invert.
+
+The interactive lab below implements Eq. (18) to (23) and the `margin = 0.05` gate as a dimensionless teaching proxy. Switch between four realistic presets, or drag the strong-decay head ratio down to `0%` to see how heavier preprocessing shifts the optimal partition length and enablement threshold.
+
+<FlashQlaWaveLab lang="en" />
+
+Across 90 workloads spanning varied lengths, batch sizes, variable-length distributions, and head counts (§7.5, Figure 12), Auto CP picks the exhaustive-search oracle configuration **94.4%** of the time for inference (**0.15%** mean relative latency regret) and **90.0%** of the time for training (**0.37%** mean regret). Figure 13 compares Auto CP directly against static heuristics.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig13-autocp-vs-static.png" alt="Paper Figure 13 comparing relative geometric-mean latency of fixed l_max=32, hardware-aware static heuristic, and Auto CP across head counts H=8 to 64 in inference and training." caption="Across 1K to 32K contexts and H=8 to 64, Auto CP beats both fixed l_max=32 and the static SM heuristic everywhere, running up to 3x faster than the static heuristic in inference. Source: arXiv:2611.32039v1 Figure 13, PDF p. 16." />
+
+One small notation slip in §7.5 (p. 15) is worth flagging: the text writes the hardware-aware baseline as `l_max = ceil(N_sm / (B * H))`. Dimensionally, `N_sm / (B * H)` is closer to a partition count per head chain than a partition length in chunks (unless divided into total chunks `L`). Whether or not that formula is a typographical slip in the paper, the physical lesson in Figure 13 holds: static heuristics that aim only to fill SMs while ignoring preparation and correction overhead over-partition short or medium-head workloads, slowing inference by up to 3x relative to Auto CP.
+
+## Dual CP and Zigzag Compatibility: Cutting 8-GPU Preprocessing from 8.617 ms to 1.907 ms
+
+At 1M tokens, a single GPU runs out of memory and compute, requiring inter-card CP across multiple GPUs. Yet splitting 1M tokens across eight GPUs still leaves 128K tokens per card. With low per-GPU head counts such as `H = 16`, inter-card KCP alone still leaves most SMs on each GPU underutilized.
+
+The obvious fix is to stack both levels: run inter-card KCP to get each GPU's entry state, then run intra-card CP over each GPU's local 128K slice. That naive stack pays twice because both levels independently scan the exact same chunks to build summaries, doubling an already heavy preprocessing cost.
+
+FlashQLA's Dual CP avoids the duplicate scan because affine summaries are associative: composing two adjacent summaries produces their combined summary without touching raw chunks again. Each GPU runs summary preparation once at the intra-card partition level (still truncating strong-decay heads by their decay windows), then folds those few local summaries into a single GPU-level summary via a lightweight aggregation pass. Cross-GPU `All-Gather` exchanges only the compact card-level summaries, whose byte volume is constant regardless of sequence length (at `d_k = d_v = 128` in FP32, one head's `(S, M)` pair is `128 KB`, so 32 heads move just `4 MB` per GPU at both 64K and 1M tokens). Each GPU computes its card entry state from the gathered summaries, propagates it down to its local partitions, and launches the fused main kernel across all local partitions in parallel.
+
+Structurally, this upward aggregation, top-level scan, and downward broadcast form a two-level **Blelloch parallel prefix scan** over associative, non-commutative affine operators.
+
+<TechGraph src="/images/posts/flashqla-线性注意力百万上下文并行/dual-cp-flow-en.svg" title="DUAL CP SHARED SUMMARIES VS NAIVE STACKING" alt="Flow diagram comparing FlashQLA Dual CP (top lane: single intra-card prep, lightweight aggregation, inter-card All-Gather and correction, intra-card correction, parallel main compute; 1.907 ms prep) against naive stacking (bottom left: duplicated inter and intra scans costing 8.617 ms, 4.52x slower, losing to single-level FlashQLA KCP at H=64) and the Auto CP fallback branch (bottom right: short sequence high head count H200x8 32K h16/64 at 0.89x disables intra-card CP)." caption="Dual CP replaces duplicated inter-card and intra-card scans with single-pass preparation plus lightweight aggregation, cutting 8-GPU 1M H=32 preprocessing by 4.52x while letting Auto CP fall back to inter-only CP on short high-head slices." />
+
+Eq. (25) to (28) specify the two passes. Denote local partition $$j$$ on GPU $$i$$ by $$(i, j)$$ with length $$l_{i, j}$$ chunks, and cumulative local length $$L_{i, j}$$. Starting from the empty prefix $$\tilde{S}^{(i)}_{[0]} = 0$$ and $$M^{(i)}_{[0\leftarrow 1]} = I$$, intra-card aggregation composes local summaries into the card-level summary $$(\tilde{S}^{(i)}_{[l_i]}, M^{(i)}_{[l_i\leftarrow 1]})$$:
+
+```math
+\begin{aligned}
+\tilde{S}^{(i)}_{[L_{i, j}]} &= \tilde{S}^{(i, j)}_{[l_{i, j}]} + M^{(i, j)}_{[l_{i, j}\leftarrow 1]} \tilde{S}^{(i)}_{[L_{i, j-1}]} \\
+M^{(i)}_{[L_{i, j}\leftarrow 1]} &= M^{(i, j)}_{[l_{i, j}\leftarrow 1]} M^{(i)}_{[L_{i, j-1}\leftarrow 1]}
+\end{aligned}
+```
+
+After `All-Gather`, inter-card correction chains GPU entry states via $$S^{(i+1)}_{[0]} = \tilde{S}^{(i)}_{[l_i]} + M^{(i)}_{[l_i\leftarrow 1]} S^{(i)}_{[0]}$$, and each GPU independently runs the same recurrence from $$S^{(i, 1)}_{[0]} = S^{(i)}_{[0]}$$ down through its local partitions. Because aggregation touches only a few partition summaries instead of raw chunks, its overhead stays tiny. Figure 4 breaks down the measured latency on eight GPUs at 1M tokens and 32 heads.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig4-dualcp-prep-breakdown.png" alt="Paper Figure 4 showing preprocessing latency breakdown on 8 GPUs at 1M tokens and H=32: FlashQLA Dual CP takes 1.907 ms versus 8.617 ms for naive KCP plus intra-card CP (4.52x speedup), with zoomed inset showing aggregation and correction totaling roughly 0.2 ms." caption="On 8 GPUs at 1M tokens and H=32, Dual CP removes duplicated intra-card and inter-card scanning, cutting preprocessing from 8.617 ms to 1.907 ms (4.52x), with aggregation and correction totaling roughly 0.2 ms. Source: arXiv:2611.32039v1 Figure 4, PDF p. 8." />
+
+This hierarchical structure also solves a thorny constraint in hybrid-model training: **Zigzag CP compatibility** (Appendix E). Long-context training frameworks typically use Zigzag layouts to balance causal full-attention compute across GPUs, placing two non-contiguous slices (such as the first and last segments) on the same GPU. If GDN layers could not run on Zigzag layouts natively, every hybrid transition would require expensive token-level all-to-all reshuffling.
+
+Dual CP confines Zigzag handling entirely to the inter-card correction step. Each GPU computes summaries for its own local segments; after `All-Gather`, summaries are reordered into logical sequence order to recover every segment's true entry state without moving a single token tensor. Once entry states are known, each local segment behaves like an ordinary contiguous sequence, so intra-card CP and Auto CP run unchanged. The paper reports no noticeable training-throughput penalty from Zigzag support.
+
+Training carries one extra memory cost worth watching. Enabling CP requires retaining per-partition boundary states and transition matrices between forward and backward passes (NVIDIA's cuDNN paper §8 likewise notes that beyond FLA's saved inputs, gate sums, and per-chunk inverses, FlashQLA caches segment states and transfer matrices whenever CP is active). Finer partitioning raises concurrency, yet also grows activation memory linearly with partition count, which is one reason Auto CP models forward and backward together in training mode.
+
+## Kernel Co-Design and Numerical Stability: Gate-Free Inverses and FP32 Accumulation
+
+Once algorithmic redundancy is removed, remaining wall time comes down to GPU kernel design. FlashQLA pairs its CP schedule with three TileLang-level optimizations: algebraic simplification, FP32-accumulated transition updates, and stage-aware kernel fusion.
+
+Start with algebraic simplification. In standard chunked GDN (Eq. 3), the triangular inverse $$A_{[c]} = (I + \operatorname{StrictLower}(B_{[c]} \Gamma_{[c]} K_{[c]} K_{[c]}^\top \Gamma_{[c]}^{-1}))^{-1}$$ (where $$B_{[c]}$$ is the diagonal update-strength matrix) traps the cumulative gate matrix $$\Gamma_{[c]}$$ inside the inverse. That couples the triangular solve to gate scaling and invites underflow when forming ratios of tiny decay products later. Because diagonal scaling commutes with $$B_{[c]}$$ and preserves strictly lower-triangular structure, FlashQLA factors $$\Gamma_{[c]}$$ out of the inverse (Eq. 29 to 30, Appendix B):
+
+```math
+A'_{[c]} = \left(I + \operatorname{StrictLower}\left(B_{[c]} K_{[c]} K_{[c]}^\top\right)\right)^{-1}, \qquad A_{[c]} = \Gamma_{[c]} A'_{[c]} \Gamma_{[c]}^{-1}
+```
+
+This brings two immediate gains. First, $$A'_{[c]}$$ is completely gate-free, canceling redundant $$\Gamma_{[c]}$$ and $$\Gamma_{[c]}^{-1}$$ factors in $$U_{[c]}$$ and $$W_{[c]}$$; remaining relative decay ratios $$\gamma_{[c],C} / \gamma_{[c],t}$$ become numerically stable log-domain differences $$\exp(\log \gamma_{[c],C} - \log \gamma_{[c],t})$$ (Eq. 42). Second, each chunk transition simplifies to $$M_{[c]} = \gamma_{[c],C}(I - K_{[c]}^\top A'_{[c]} B_{[c]} K_{[c]})$$, letting scalar decay accumulate in log space instead of repeatedly entering low-precision matrix multiplications.
+
+Next comes numerical stability over long partitions. Even with scalar decay factored out, multiplying $$\bar{M}^{(i)}_{[j\leftarrow 1]} = \bar{M}^{(i)}_{[j]} \bar{M}^{(i)}_{[j-1\leftarrow 1]}$$ directly in BF16 rounds the entire matrix at every chunk, compounding error across long partitions. FlashQLA separates the identity matrix $$I$$ and rewrites the recurrence as an additive FP32 update (Eq. 32, Appendix C.2):
+
+```math
+\bar{M}^{(i)}_{[j\leftarrow 1]} = \bar{M}^{(i)}_{[j-1\leftarrow 1]} - K_{[j]}^{(i)\top} A'^{(i)}_{[j]} B^{(i)}_{[j]} K^{(i)}_{[j]} \bar{M}^{(i)}_{[j-1\leftarrow 1]}
+```
+
+The running cumulative transition now stays in FP32 accumulators across chunks, while only the subtracted delta uses fast low-precision Tensor Core matrix multiplication. Repository history reflects ongoing precision hardening as well: `v0.1.4` added `TF32x3/FP32` correction (splitting FP32 matmuls into three TF32 passes) on the CP path.
+
+Finally, FlashQLA aligns kernel fusion boundaries with CP parallelism granularities (§6.2 to 6.3). Intra-chunk `KK^T` and the gate-free inverse $$A'_{[c]}$$ fuse into one chunk-grid kernel; summary preparation runs on a partition-level grid while boundary correction runs on a sequence-level grid to preserve synchronization; once entry states are ready, state propagation and output computation fuse into a single partition-level kernel. Inside fused kernels, manual warp specialization in TileLang splits producer warps (asynchronously preloading upcoming tiles) from consumer warp groups (overlapping Tensor Core MMA with element-wise work).
+
+Placing FLA, FlashQLA, and NVIDIA's cuDNN Linear Attention side by side makes the fusion trade-off clear.
+
+<TechGraph src="/images/posts/flashqla-线性注意力百万上下文并行/kernel-fusion-boundaries-en.svg" title="GDN KERNEL FUSION BOUNDARIES ACROSS BACKENDS" alt="Comparison of kernel fusion boundaries across three GDN backends: FLA v0.5.1 splits execution into separate kernels with repeated HBM writebacks; FlashQLA v0.1.4 fuses along chunk, partition/sequence CP, and partition-level main boundaries with an Auto CP bypass when B*H is large; NVIDIA cuDNN uses a single persistent kernel on Blackwell SM100/SM103 only, leaving multi-GPU CP orchestration to external callers via *_summary primitives." caption="FLA writes intermediates back to HBM between stages, FlashQLA fuses along three CP granularities, and cuDNN fuses everything into one persistent kernel. Deeper fusion lifts single-GPU peak throughput at the cost of narrower hardware support and manual multi-GPU orchestration." />
+
+## Benchmarks, the cuDNN Counterpoint, and Qwen4-35B-A3B Deployment Choices
+
+Before reading the numbers, check the measurement contract. Section 7.1 benchmarks FlashQLA `v0.1.4` (TileLang `v0.1.12`) against FLA `v0.5.1` in BF16 with `d_k = d_v = 128`, generating synthetic gates with **75% strong-decay and 25% weak-decay heads**. One disclosure gap stands out: §7.1 says only "a server equipped with eight GPUs" without naming the GPU model. Official repository logs provide concrete measurements across `H200 x 8`, `GB200 x 4`, `RTX 5090 x 2`, and `RTX PRO 6000`.
+
+On a single GPU, synthetic benchmarks show **1.7x to 3.1x** forward speedups (8K to 32K) and over 2x backward speedups across most 32K packed-sequence settings, peaking at **4.4x** (Figures 5 and 6). Backward latency also stays nearly flat as a fixed 32K token budget compresses from 8 sequences down to 1 sequence, whereas FLA slows down sharply as inter-sequence concurrency vanishes. That flatter latency profile helps curb pipeline-parallel bubbles during training.
+
+On real activations and gate distributions from `Qwen3.8-2.4T-A95B` under TP8, Table 1 reports average forward latency across all GDN layers:
+
+<div className="overflow-x-auto [&_table]:min-w-[600px]">
+
+| Context Length (TP8) | FLA `v0.5.1` (ms) | FlashQLA `v0.1.4` (ms) | GDN Forward Speedup | Full-Model TTFT Change |
+| --- | ---: | ---: | ---: | --- |
+| 32K | 2.309 | 0.711 | 3.25x | Reduced by ~5% |
+| 64K | 4.630 | 1.299 | 3.56x | Not reported |
+
+</div>
+
+Source: `arXiv:2611.32039v1` Table 1 and §7.2 text (PDF p. 12).
+
+A quick Amdahl check puts that 5% end-to-end gain in perspective (blogger derivation assuming no overlap shift with other modules). A 3.25x speedup yielding a ~5% TTFT reduction implies `0.05 / (1 - 1 / 3.2475) ≈ 7.2%` of 32K TTFT spent inside GDN on that 2.4T model. The rest belongs to MoE projections, QSA (Qwen Sparse Attention), and TP communication. No operator rewrite can double end-to-end TTFT when the operator accounts for 7% of total runtime.
+
+Scaling to eight GPUs across 64K to 1M contexts shows where Dual CP earns its keep.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig7-multi-gpu-fwd.png" alt="Paper Figure 7 showing 8-GPU forward latency from 64K to 1M tokens for H=16, 32, and 64 across FLA KCP, FlashQLA KCP, naive KCP plus intra-card CP, and FlashQLA Dual CP, peaking at 4.8x over FLA KCP while naive stacking loses to FlashQLA KCP at H=64." caption="Across 8 GPUs from 64K to 1M tokens, FlashQLA Dual CP reaches 4.8x forward speedup over FLA KCP at H=16, whereas naive dual-level stacking runs slower than single-level FlashQLA KCP at H=64. Source: arXiv:2611.32039v1 Figure 7, PDF p. 13." />
+
+In combined forward-and-backward execution (Figure 8), heavier backward work gives intra-card CP more room to amortize preprocessing, yielding up to **4.4x** over FLA KCP. In 1-to-8 GPU forward-and-backward strong scaling at `H = 16, T = 1M` (Figure 9, normalized to each implementation's own single-GPU latency), Dual CP hits **6.45x** versus **4.34x** for FLA KCP. Figure 10 isolates each optimization's cumulative share.
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig10-optimization-breakdown.png" alt="Paper Figure 10 showing cumulative forward speedup relative to single-GPU FLA v0.5.1 at H=16 and 1M tokens: 1.45x from kernel fusion, 2.81x with Auto CP, 3.67x with decay-aware preparation, and 14.30x with 8-GPU Dual CP." caption="At H=16 and 1M tokens relative to single-GPU FLA v0.5.1, kernel fusion alone delivers 1.45x; stacking Auto CP, decay-aware preparation, and 8-GPU Dual CP lifts cumulative forward speedup to 14.30x. Source: arXiv:2611.32039v1 Figure 10, PDF p. 14." />
+
+Paper headline speedups only tell half the story. Inspecting the official repository logs (`benchmark_cp_results_H200x8.txt` and `benchmark_results_pro6000.txt`) reveals sharp boundary and negative cases (`h16/64` denotes GQA head ratio `H_qk/H_v`):
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| Hardware & Log | Workload (`H_qk/H_v`) | FlashQLA Latency | Baseline Latency | Ratio (>1 = FlashQLA Faster) | Takeaway |
+| --- | --- | ---: | ---: | ---: | --- |
+| `H200 x 8` fwd | `1x32768` (`4K`/GPU) `h16/64` | `1.147 ms` (Dual) | `1.018 ms` (Inter-only) | **0.89x** | Benchmark forces Dual CP; short per-GPU slice with 64 heads loses to inter-only |
+| `H200 x 8` fwd | `1x32768` (`4K`/GPU) `h64/64` | `1.136 ms` (Dual) | `1.089 ms` (Inter-only) | **0.96x** | Same regime: Auto CP should disable intra-card CP here |
+| `H200 x 8` train | `1x1048576` `h16/16` | `45.427 ms` (Inter) → `8.839 ms` (Dual) | `39.948 ms` (FLA KCP) | `0.88x` → **4.52x** | Inter-only FlashQLA trails FLA KCP at low head count until intra-card CP is added |
+| `RTX PRO 6000` fwd | `1x32768` TP8 (`H_v = 8`) | `0.452 ms` | `2.853 ms` (FlashInfer `0.6.14`) | **6.31x** | Single long prompt with 8 heads hits the exact SM-starvation sweet spot |
+| `RTX PRO 6000` fwd | `4096x8` TP4 (`H_v = 16`) | `0.519 ms` | `0.370 ms` (FlashInfer `0.6.14`) | **0.71x** | Eight short prompts (`B*H = 128`) leave little CP room; FlashInfer's base kernel is lighter |
+| `RTX PRO 6000` fwd | `16384+16384` TP1 (`H_v = 64`) | `2.016 ms` | `1.427 ms` (FlashInfer `0.6.14`) | **0.71x** | High heads with 2 long seqs (`B*H = 128`) saturate the GPU, returning to base-kernel speed |
+
+</div>
+
+Sources: `QwenLM/FlashQLA` `benchmark/benchmark_cp_results_H200x8.txt` (FLA `0.5.1`) and `benchmark/benchmark_results_pro6000.txt` (FlashInfer `0.6.14`, FLA `0.5.1`).
+
+These negative rows do not contradict Auto CP; they define its boundary. In the `H200 x 8` `32K h16/64` log, the benchmark script explicitly forces `qla_dual` against `qla_inter`, demonstrating why production traffic must let Auto CP disable intra-card splitting on short high-head slices. On `RTX PRO 6000` (188 SMs) at `4096x8` TP4, even though `B * H = 128` sits slightly below SM count, each sequence has only 64 chunks, leaving minimal room to amortize CP overhead; with CP disabled, FlashInfer `0.6.14`'s single-pass kernel has lower launch and memory cost. The crossover depends on both `B * H / N_sm` and per-sequence chunk count `L`.
+
+Two days after FlashQLA's arXiv upload, NVIDIA published *cuDNN Linear Attention* (`arXiv:2611.36424v2`, posted 11-26, updated 11-30) and benchmarked directly against FlashQLA on a single GB200: cuDNN runs **1.4x to 2.2x** faster forward (**1.1x to 1.8x** backward) in the low `B * H = 16` regime, and **2.7x to 3.2x** faster forward (**1.4x to 2.0x** backward) in the saturated regime (`B = 4` and batch sweeps).
+
+Understanding that gap requires checking both kernel design and benchmark conditions. Architecturally, cuDNN fuses L2 normalization, gate transforms, cumulative sum (cumsum), triangular inverse, recurrence, and output into a single persistent kernel, and drops decay-skip warmup entirely (running full summaries whenever intra-card partition count `P >= 3`). Methodologically, Section 8 and Table 10 of the cuDNN paper carry two major caveats: first, it benchmarks older `FlashQLA v0.1.3` (commit `da06429d`) alongside `FLA 0.6.0` rather than `v0.1.4`; second, it sets **all decay gates to 1** (explicitly noting this is the worst case for any data-dependent method), neutralizing FlashQLA's decay-aware truncation completely. On the other hand, cuDNN currently targets **SM100/SM103 only** (excluding Hopper SM90 and workstation Blackwell SM120/SM121 such as RTX 5090 and RTX PRO 6000), and while Section 6.6 exposes `*_summary` primitives for inter-card CP, it evaluates single-GPU runs only and leaves 8-GPU Dual CP, Auto CP, and Zigzag orchestration to the caller framework.
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| Dimension | FlashQLA (`v0.1.4`) | NVIDIA cuDNN (`2611.36424v2`) | FlashInfer (`0.6.14`) | FLA (`v0.5.1 / 0.6.0`) |
+| --- | --- | --- | --- | --- |
+| Hardware Support | SM90 / 100 / 103 / 120 / 121 | SM100 / SM103 only | Broad NVIDIA GPUs | Broad Triton-supported GPUs |
+| Single-GPU Saturated Peak | High (stage-aware fusion) | **Highest** (GB200 persistent kernel) | Strong on high-batch short prompts | Reference baseline, HBM writebacks |
+| Decay Truncation | Yes (online `TOL=e^-10`) | No (drops warmup; immune to all-1 gates) | No | No |
+| Multi-GPU 1M + Zigzag | **Turnkey** (Dual CP + Auto CP) | Exposes `*_summary` ops; caller orchestrates | Focused on single-GPU serving | Single-level KCP |
+
+</div>
+
+Bringing this back to concrete deployment, the open-config `Qwen4-35B-A3B` keeps the 3:1 hybrid layout of `Qwen3.8-Flash-Next` while expanding native context from 256K to **1M**: 40 total layers split into **30 GDN layers** and 10 QSA layers, with `linear_num_key_heads = 16`, `linear_num_value_heads = 32`, and `head_dim = 128`. Because QSA keeps its 2,048-token budget fixed, full-window sparsity tightens from `0.78%` at 256K to `0.20%` at 1M. Equally important, `Qwen4-35B-A3B` activates only ~3B parameters per token rather than the 95B active MoE parameters of `Qwen3.8-2.4T-A95B`, making those 30 GDN layers a much larger slice of total step time. Splitting 32 value heads across TP4 or TP8 leaves just `H_v = 8` or `4` heads per GPU, putting the workload squarely inside the `B * H << N_sm` starvation zone:
+
+- **8-GPU Hopper (H100 / H200) or hybrid 1M training and serving (with Zigzag CP)**: choose FlashQLA for turnkey Dual CP, Auto CP, and native Zigzag compatibility.
+- **Single-GPU or custom-orchestrated GB200 (SM100 / SM103)**: benchmark NVIDIA cuDNN first for peak single-kernel speed (especially on slow-decay or high-`B * H` saturated jobs), then compare against FlashQLA if you need ready-made 8-GPU Dual CP and Zigzag.
+- **Workstation Blackwell (RTX 5090 / RTX PRO 6000, SM120 / SM121)**: cuDNN does not cover these SMs yet. Use FlashQLA for long single-sequence low-head workloads (TP4/TP8), and benchmark FlashInfer for high-batch short prompts.
+
+Three low-cost pre-flight checks are worth running before switching a production stack to FlashQLA:
+
+<Steps>
+  <StepItem title="Profile real GDN share of end-to-end latency first">
+    Measure GDN's actual fraction of prefill or training step time on your target model and sequence lengths. If GDN sits below 10% (like the ~7.2% share on `Qwen3.8-2.4T-A95B` at 32K), swapping kernels will barely move end-to-end throughput compared with MoE or communication work.
+  </StepItem>
+  <StepItem title="Verify SM architecture, CUDA version, and per-SKU Auto CP calibration">
+    Confirm CUDA 12.8+ (CUDA 13.0+ for SM121). Because shipped coefficient files (`coefs/sm90.csv`, `sm100.csv`, `sm120.csv`) are keyed by SM architecture rather than specific SKU, hardware pairs sharing an SM generation but differing in HBM bandwidth or SM count (such as H100 vs. H200, or RTX 5090 vs. RTX PRO 6000) should re-run `scripts/fit_autocp.sh` on the target GPU before rollout.
+  </StepItem>
+  <StepItem title="Spot-check numerical error on your model's real gate distribution">
+    For early training checkpoints or fine-tuned models whose gate distributions have shifted, compare max-abs error and cosine similarity on real single-layer activations with and without `TOL = e^-10` truncation before enabling it globally.
+  </StepItem>
+</Steps>
+
+## Appendix: Key Symbols, Eq. 30 Summary, and Version Ledger
+
+### Key Symbol Quick Reference
+
+<div className="overflow-x-auto [&_table]:min-w-[640px]">
+
+| Symbol | Meaning | First Used In |
+| --- | --- | --- |
+| $$C, L, B, H$$ | Chunk size (64), chunks per sequence, batch size, head count | Chunked GDN and concurrency analysis |
+| $$S_{[c]}, M_{[c]}, E_{[c]}$$ | State after chunk $$c$$, chunk transition matrix, local contribution | KCP affine recurrence (Eq. 8) |
+| $$K_{[c]}, V_{[c]}, \Gamma_{[c]}, B_{[c]}$$ | Chunk keys, values, diagonal cumulative decay, diagonal update strength | Extended WY and gate-free inverse |
+| $$\tilde{S}^{(i)}_{[l_i]}, M^{(i)}_{[l_i\leftarrow 1]}$$ | Partition $$i$$ zero-state terminal and cumulative transition | Summary preparation and correction (Eq. 10 to 11) |
+| $$\gamma_{[c],C}, \mathrm{TOL}, K_{c, h}$$ | Chunk total scalar decay, truncation threshold ($$e^{-10}$$), lookback window in chunks | Decay-aware preparation (Eq. 12 to 17) |
+| $$d_\kappa(x), R_\kappa(x), l_{\max}$$ | Critical schedule depth (greedy makespan), total CTAs, max partition chunks | Auto CP latency model and wave search (Eq. 18 to 23) |
+| $$A'_{[c]}, \bar{M}_{[c]}$$ | Gate-free triangular inverse, decay-normalized content transition | Algebraic simplification and FP32 accumulation (Eq. 29 to 32) |
+
+</div>
+
+### Eq. 30 Gate-Free Inverse Derivation Summary (Appendix B)
+
+From Eq. (3), $$A_{[c]}^{-1} = I + \operatorname{StrictLower}(B_{[c]} \Gamma_{[c]} K_{[c]} K_{[c]}^\top \Gamma_{[c]}^{-1})$$. Because $$B_{[c]}$$ and $$\Gamma_{[c]}$$ are diagonal, they commute and diagonal left/right scaling preserves strictly lower-triangular structure:
+
+```math
+A_{[c]}^{-1} = \Gamma_{[c]} \left(I + \operatorname{StrictLower}\left(B_{[c]} K_{[c]} K_{[c]}^\top\right)\right) \Gamma_{[c]}^{-1} = \Gamma_{[c]} {A'_{[c]}}^{-1} \Gamma_{[c]}^{-1}
+```
+
+Inverting both sides yields $$A_{[c]} = \Gamma_{[c]} A'_{[c]} \Gamma_{[c]}^{-1}$$ (Eq. 30). Substituting back into $$U_{[c]}$$ and $$W_{[c]}$$ gives $$\Gamma_{[c]}^{-1} W_{[c]} = A'_{[c]} B_{[c]} K_{[c]}$$ and $$\Gamma_{[c]}^{-1} U_{[c]} = A'_{[c]} B_{[c]} \Gamma_{[c]}^{-1} V_{[c]}$$, removing gate scaling from the triangular solve and transition updates.
+
+### Cross-Report Version and Evaluation Contract Ledger
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| Source | FlashQLA Version | FLA Version | Hardware | Gate Test Conditions |
+| --- | --- | --- | --- | --- |
+| FlashQLA paper (`2611.32039v1`) | `v0.1.4` (`TileLang 0.1.12`) | `v0.5.1` | 8-GPU server (exact model unnamed) | Synthetic 75% strong / 25% weak decay; real activations in Table 1 |
+| `QwenLM/FlashQLA` repo logs | `v0.1.4` to `ba07c78` | `v0.5.1` | `H200 x 8` / `RTX PRO 6000` (plus `FlashInfer 0.6.14`) | Official repository benchmark scripts |
+| NVIDIA cuDNN paper (`2611.36424v2` Table 10) | `v0.1.3` (`da06429d`) | `v0.6.0` (`9f38d249`) | Single-GPU `GB200` (SM100/SM103) | All decay gates set to `1` (disabling data-dependent truncation) |
+
+</div>
+
+### References
+
+1. Xi Lin, Chengruidong Zhang, Huiqiang Jiang, et al. *FlashQLA: Efficient Context Parallelism for Gated DeltaNet*. arXiv:2611.32039v1, Nov 2026. https://arxiv.org/abs/2611.32039
+2. QwenLM. *FlashQLA Official Repository* (checked at commit `ba07c78`, release `v0.1.4` `be1dd8e`, including `autocp/README.md` and `benchmark/` logs). https://github.com/QwenLM/FlashQLA
+3. NVIDIA. *cuDNN Linear Attention: Optimized Mamba-2, GDN, GDP, KDA, and GDN-2 Kernels for NVIDIA GPUs*. arXiv:2611.36424v2, Nov 2026. https://arxiv.org/abs/2611.36424
+4. Songlin Yang, Jan Kautz, Ali Hatamizadeh. *Gated Delta Networks: Improving Mamba2 with Delta Rule*. ICLR 2025. https://proceedings.iclr.cc/paper_files/paper/2025/hash/4904fad153f6434a7bcf04465d4be2cc-Abstract-Conference.html
+5. Kimi Team. *Kimi K3: Open Frontier Intelligence* (KDA Context Parallelism). arXiv:2607.24653, 2026. https://arxiv.org/abs/2607.24653
+6. Qwen Team. *On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability*. arXiv:2608.30320v1, Aug 2026. https://arxiv.org/abs/2608.30320
+7. Qwen Team. *FlashQLA: CP-/Bwd-Friendly Fused Linear Attention Kernels for GDN* (Technical Blog). Apr 2026. https://qwen.ai/blog?id=flashqla
+8. Songlin Yang, Yu Zhang. *FLA: A Triton-Based Library for Hardware-Efficient Implementations of Linear Attention Mechanism*. https://github.com/fla-org/flash-linear-attention
+9. Lei Wang, Yu Cheng, Yining Shi, et al. *TileLang: Bridge Programmability and Performance in Modern Neural Kernels*. ICLR 2026. https://proceedings.iclr.cc/paper_files/paper/2026/hash/76fb92288bf90360c527efb0d1c2aba6-Abstract-Conference.html
+10. Zihao Ye, Lequn Chen, Ruihang Lai, et al. *FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving*. MLSys 2025. https://proceedings.mlsys.org/paper_files/paper/2025/hash/dbf02b21d77409a2db30e56866a8ab3a-Abstract-Conference.html

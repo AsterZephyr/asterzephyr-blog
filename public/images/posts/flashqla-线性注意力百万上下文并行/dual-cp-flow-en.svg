@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 462" width="960" height="462" role="img" aria-label="FlashQLA Dual CP shared-summary prep pipeline, naive stacking counterexample, and Auto CP fallback branch">
+  <defs>
+  <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" /></marker>
+  <marker id="arr-warm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" /></marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" /></marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3c8a60" /></marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#c48a3a" /></marker>
+  </defs>
+  <rect width="960" height="462" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="18" font-weight="700" fill="#1f1b16">Dual CP Prep Pipeline: Shared Summaries vs Naive Stacking</text>
+  <text x="32" y="60" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" fill="#6b6356">Intra-card summaries are built once and reused by both CP levels; Auto CP drops the intra-card level when the gain is too small</text>
+  <rect x="20" y="80" width="920" height="164" rx="12" fill="#f5f8fb" stroke="#cfdbe6" stroke-width="1.3" />
+  <text x="36" y="103" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#2f6b9a">FlashQLA Dual CP main path</text>
+  <text x="924" y="103" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" text-anchor="end" fill="#2f6b9a">8 GPUs · 1M · H=32 · total prep 1.907 ms</text>
+  <rect x="32" y="118" width="168" height="112" rx="8" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <rect x="33" y="119" width="166" height="5" rx="2" fill="#3c8a60" />
+  <text x="44" y="148" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">1. Intra-Card</text>
+  <text x="44" y="165" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">Summary Prep</text>
+  <text x="44" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Compute S<tspan dx="-6.4" dy="-6.2" font-size="0.82em">~</tspan><tspan dx="0.6" dy="6.2">​</tspan>, M once per</text>
+  <text x="44" y="206" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">partition; truncate by K<tspan dy="3" font-size="0.72em">i</tspan><tspan dy="-3">​</tspan></text>
+  <path d="M 201 174.0 L 213 174.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="215" y="118" width="168" height="112" rx="8" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <rect x="216" y="119" width="166" height="5" rx="2" fill="#3c8a60" />
+  <text x="227" y="148" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">2. Intra-Card</text>
+  <text x="227" y="165" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">Aggregation</text>
+  <text x="227" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Compose affine summaries;</text>
+  <text x="227" y="206" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">zero chunk rescan</text>
+  <path d="M 384 174.0 L 396 174.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="398" y="118" width="168" height="112" rx="8" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <rect x="399" y="119" width="166" height="5" rx="2" fill="#2f6b9a" />
+  <text x="410" y="148" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">3. Inter-Card</text>
+  <text x="410" y="165" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">All-Gather &amp; Fix</text>
+  <text x="410" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Chain in sequence order;</text>
+  <text x="410" y="206" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">native Zigzag support</text>
+  <path d="M 567 174.0 L 579 174.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="581" y="118" width="168" height="112" rx="8" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <rect x="582" y="119" width="166" height="5" rx="2" fill="#3c8a60" />
+  <text x="593" y="148" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">4. Intra-Card</text>
+  <text x="593" y="165" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">Correction</text>
+  <text x="593" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Propagate entry states</text>
+  <text x="593" y="206" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">locally per GPU</text>
+  <path d="M 750 174.0 L 762 174.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="764" y="118" width="168" height="112" rx="8" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <rect x="765" y="119" width="166" height="5" rx="2" fill="#86663b" />
+  <text x="776" y="148" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">5. Parallel</text>
+  <text x="776" y="165" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" fill="#1f1b16">Main Compute</text>
+  <text x="776" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Fused recurrence +</text>
+  <text x="776" y="206" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">output kernel</text>
+  <path d="M 116.0 231 L 116.0 292" fill="none" stroke="#c48a3a" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-amber)" />
+  <text x="125.0" y="272" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="600" fill="#9a6a26">gain below 5% margin</text>
+  <rect x="32" y="294" width="352" height="98" rx="10" fill="#fbf3e4" stroke="#c48a3a" stroke-width="1.5" />
+  <text x="46" y="322" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#8a5a1c">Fallback: Auto CP Bypass</text>
+  <text x="46" y="346" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Short seq, high heads (H200x8 32K h16/64: 0.89x)</text>
+  <text x="46" y="364" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">disables intra-card CP, keeps inter-card CP</text>
+  <path d="M 385 324 L 420 324 L 420 233" fill="none" stroke="#c48a3a" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-amber)" />
+  <text x="428" y="272" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="600" fill="#9a6a26">inter-card only</text>
+  <path d="M 665.0 231 L 665.0 292" fill="none" stroke="#b94a34" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arr-red)" />
+  <text x="674.0" y="272" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="600" fill="#b94a34">same-config baseline</text>
+  <rect x="470" y="294" width="462" height="98" rx="10" fill="#fbefea" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="6 4" />
+  <text x="484" y="322" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#b94a34">Counterexample: Naive Stacking</text>
+  <text x="484" y="346" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Inter scan + intra rescan -&gt; 8.617 ms prep (4.52x slower)</text>
+  <text x="484" y="364" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">loses to FlashQLA single-level KCP at H=64</text>
+  <rect x="32" y="414" width="12" height="12" rx="3" fill="#3c8a60" />
+  <text x="50" y="424" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Intra-card stage</text>
+  <rect x="171.04000000000002" y="414" width="12" height="12" rx="3" fill="#2f6b9a" />
+  <text x="189.04000000000002" y="424" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Inter-card stage</text>
+  <rect x="310.08000000000004" y="414" width="12" height="12" rx="3" fill="#86663b" />
+  <text x="328.08000000000004" y="424" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Main compute</text>
+  <rect x="425.36" y="414" width="12" height="12" rx="3" fill="#c48a3a" />
+  <text x="443.36" y="424" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Fallback</text>
+  <rect x="516.88" y="414" width="12" height="12" rx="3" fill="#b94a34" />
+  <text x="534.88" y="424" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Counterexample cost</text>
+  <text x="32" y="446" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="10.5" font-style="italic" fill="#8a8172">Numbers: paper Figure 4 (8 GPUs, 1M global sequence, H=32) and the Auto CP negative-case benchmark</text>
+</svg>

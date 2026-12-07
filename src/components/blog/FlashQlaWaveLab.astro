@@ -1,0 +1,802 @@
+---
+interface Props {
+  lang?: 'zh' | 'en';
+}
+
+const { lang = 'zh' } = Astro.props;
+const isZh = lang === 'zh';
+
+const copy = isZh
+  ? {
+      eyebrow: '交互式实验 · Auto CP 波次教学模型',
+      title: '什么时候值得在卡内再切一层 CP？',
+      subtitle: '选择场景或拖动滑块，观察 B*H、单卡序列长度、SM 数与强衰减头占比如何改变 Auto CP 的切分决策。',
+      note: '注：图中数值是按论文 Eq. 18-23 与 autocp/README.md (margin = 0.05) 构造的无量纲教学代理，单位约为“一个 chunk 的计算步”，系数为教学假设，用来展示 Auto CP 的取舍方向，不是实测 GPU 毫秒。',
+      presets: [
+        { label: 'Qwen3.8 TP8 长单条 (32K, H=16)', vals: [1, 16, 3, 75, 132] },
+        { label: '8 卡 1M 单卡分片 (128K/卡, H=16)', vals: [1, 16, 5, 75, 132] },
+        { label: '8 卡短序列高头数 (4K/卡, H=64)', vals: [1, 64, 0, 75, 132] },
+        { label: '高并发短批 (B=8, 4K, H=32)', vals: [8, 32, 0, 75, 132] },
+      ],
+      hwLabel: '硬件',
+      hw: [
+        { label: 'H200 (132 SM)', sm: 132 },
+        { label: 'GB200 (152 SM)', sm: 152 },
+        { label: 'RTX PRO 6000 (188 SM)', sm: 188 },
+      ],
+      sliders: [
+        { id: 'b', label: '批大小 B', min: 1, max: 16, step: 1 },
+        { id: 'h', label: '单卡 Value 头数 H', min: 8, max: 64, step: 8 },
+        { id: 's', label: '单卡序列长度 S', min: 0, max: 5, step: 1 },
+        { id: 'd', label: '强衰减头占比 (窗口 < 8K)', min: 0, max: 100, step: 5 },
+      ],
+      kpis: { decision: 'Auto CP 决策', cta: 'CTA 并发 / 波次', speed: '教学代理加速比' },
+      decisionOn: '开启 · l_max = {lmax} chunks',
+      decisionOff: '关闭 (未过 5% 门槛)',
+      ctaOn: '{bh} -> {r} CTA ({waves} 波)',
+      ctaOff: '{bh} CTA ({w0} 波)',
+      speedOn: '{speed}x vs No-CP',
+      speedOff: '1.00x (保持 No-CP)',
+      legend: { fwd: 'fused_fwd', prep: 'prepare_h', corr: 'correct_h', thr: 'No-CP × 0.95 门槛', wave: 'w = 1 波次边界' },
+      noCp: 'No-CP',
+      autoCp: 'Auto CP',
+      waveTag: 'w=1 ≈ {lw}',
+      axisX: '候选 l_max (每段 chunk 数)',
+      axisY: '代理时延',
+      verdictOn:
+        'No-CP 只有 {bh} 个 CTA，在 {sm} 个 SM 上仅 {w0} 波。Auto CP 选 l_max = {lmax}，每条序列切成 {parts} 段，共 {r} 个 CTA ({waves} 波)，主计算深度从 {L} 降到 {dfwd} 个 chunk 步；新增的准备 ({prep}) 与修正 ({corr}) 开销小于节省量，代理加速 {speed}x。',
+      verdictWeakDecay: ' 强衰减头只占 {decay}%，多数分区要扫完整历史，prepare_h 明显变大。',
+      verdictFull:
+        'B*H = {bh} 已不少于 {sm} 个 SM，No-CP 本身就能铺满整卡 ({w0} 波)。再切分只会叠加准备与修正开销：最优候选 l_max = {lmax} 的代理时延是 No-CP 的 {ratio}%，Auto CP 保持 No-CP。',
+      verdictMargin:
+        'No-CP 只有 {bh} 个 CTA ({w0} 波)，但序列只有 {L} 个 chunk。最优候选 l_max = {lmax} 的代理时延是 No-CP 的 {ratio}%，没有低于 95% 的开启门槛：短序列上准备与修正的固定开销抵消了并行收益，Auto CP 保持 No-CP。',
+    }
+  : {
+      eyebrow: 'INTERACTIVE LAB · AUTO CP WAVE MODEL',
+      title: 'When Is Intra-Card CP Worth It?',
+      subtitle: 'Pick a scenario or move the sliders to see how B*H, per-GPU sequence length, SM count, and the share of strong-decay heads change the Auto CP split decision.',
+      note: 'Note: values are a dimensionless teaching proxy built from Eq. 18-23 of the paper and autocp/README.md (margin = 0.05). One unit is roughly one chunk compute step and the coefficients are teaching assumptions. They show the direction of the Auto CP trade-off, not measured GPU milliseconds.',
+      presets: [
+        { label: 'Qwen3.8 TP8 Single Long (32K, H=16)', vals: [1, 16, 3, 75, 132] },
+        { label: '8-GPU 1M Shard (128K/GPU, H=16)', vals: [1, 16, 5, 75, 132] },
+        { label: '8-GPU Short High-Head (4K/GPU, H=64)', vals: [1, 64, 0, 75, 132] },
+        { label: 'High-Batch Short (B=8, 4K, H=32)', vals: [8, 32, 0, 75, 132] },
+      ],
+      hwLabel: 'Hardware',
+      hw: [
+        { label: 'H200 (132 SM)', sm: 132 },
+        { label: 'GB200 (152 SM)', sm: 152 },
+        { label: 'RTX PRO 6000 (188 SM)', sm: 188 },
+      ],
+      sliders: [
+        { id: 'b', label: 'Batch B', min: 1, max: 16, step: 1 },
+        { id: 'h', label: 'Per-GPU value heads H', min: 8, max: 64, step: 8 },
+        { id: 's', label: 'Per-GPU seq length S', min: 0, max: 5, step: 1 },
+        { id: 'd', label: 'Strong-decay heads (< 8K window)', min: 0, max: 100, step: 5 },
+      ],
+      kpis: { decision: 'Auto CP Decision', cta: 'CTAs & Waves', speed: 'Proxy Speedup' },
+      decisionOn: 'On · l_max = {lmax} chunks',
+      decisionOff: 'Off (below 5% margin)',
+      ctaOn: '{bh} -> {r} CTAs ({waves} waves)',
+      ctaOff: '{bh} CTAs ({w0} waves)',
+      speedOn: '{speed}x vs No-CP',
+      speedOff: '1.00x (stays No-CP)',
+      legend: { fwd: 'fused_fwd', prep: 'prepare_h', corr: 'correct_h', thr: 'No-CP × 0.95 margin', wave: 'w = 1 boundary' },
+      noCp: 'No-CP',
+      autoCp: 'Auto CP',
+      waveTag: 'w=1 ≈ {lw}',
+      axisX: 'Candidate l_max (chunks per partition)',
+      axisY: 'Proxy latency',
+      verdictOn:
+        'No-CP launches only {bh} CTAs, {w0} waves on {sm} SMs. Auto CP picks l_max = {lmax}, splitting each sequence into {parts} partitions for {r} CTAs ({waves} waves). The main-pass depth drops from {L} to {dfwd} chunk steps, and the added prep ({prep}) and correction ({corr}) cost less than that saving, for a {speed}x proxy speedup.',
+      verdictWeakDecay: ' Only {decay}% of heads decay strongly, so most partitions scan their full history and prepare_h grows visibly.',
+      verdictFull:
+        'B*H = {bh} already covers all {sm} SMs, so No-CP fills the GPU on its own ({w0} waves). Splitting further only adds prep and correction: the best candidate, l_max = {lmax}, costs {ratio}% of No-CP, so Auto CP stays at No-CP.',
+      verdictMargin:
+        'No-CP launches only {bh} CTAs ({w0} waves), but the sequence is just {L} chunks long. The best candidate, l_max = {lmax}, costs {ratio}% of No-CP and misses the 95% enable threshold: on short sequences the fixed prep and correction overhead cancels the parallel gain, so Auto CP stays at No-CP.',
+    };
+
+/*
+ * Teaching model of Eq. 18-23 plus the autocp margin. Mirrored verbatim (minus types)
+ * in the inline script below; keep both copies in sync.
+ */
+const SEQS = [4096, 8192, 16384, 32768, 65536, 131072];
+const CHUNK = 64;
+const CANDIDATES = [4, 8, 16, 32, 64, 128, 256, 512];
+const STRONG_WINDOW = 16;
+const MARGIN = 0.05;
+const K = { fwd: 1.0, fwdR: 0.015, fwd0: 2.0, prep: 1.8, prepR: 0.012, prep0: 1.5, corr: 12.0, corrR: 0.008, corr0: 1.2 };
+
+interface Row { lmax: number; parts: number; r: number; dFwd: number; fwd: number; prep: number; corr: number; total: number }
+interface Result { L: number; bh: number; nSm: number; tNo: number; rows: Row[]; best: Row; on: boolean; speedup: number; wave1: number }
+type Copy = typeof copy;
+
+function scheduleDepth(steps: number[], nSm: number): number {
+  if (steps.length === 0) return 0;
+  if (steps.every((s) => s === steps[0])) return Math.ceil(steps.length / nSm) * steps[0];
+  const load = new Array<number>(nSm).fill(0);
+  for (const s of steps) {
+    let m = 0;
+    for (let i = 1; i < nSm; i++) if (load[i] < load[m]) m = i;
+    load[m] += s;
+  }
+  return Math.max(...load);
+}
+
+function repeat(n: number, v: number): number[] {
+  return Array.from({ length: n }, () => v);
+}
+
+function evaluate(B: number, H: number, seqIdx: number, decayPct: number, nSm: number): Result {
+  const L = SEQS[seqIdx] / CHUNK;
+  const bh = B * H;
+  const p = decayPct / 100;
+  const tNo = K.fwd * scheduleDepth(repeat(bh, L), nSm) + K.fwdR * bh + K.fwd0;
+  const rows: Row[] = [];
+  for (const lmax of CANDIDATES) {
+    if (lmax >= L) continue;
+    const parts = Math.ceil(L / lmax);
+    const tail = L % lmax;
+    const fwdSteps: number[] = [];
+    for (let s = 0; s < bh; s++) for (let k = 0; k < parts; k++) fwdSteps.push(k === parts - 1 && tail ? tail : lmax);
+    const dFwd = scheduleDepth(fwdSteps, nSm);
+    const nPrep = bh * (parts - 1);
+    const effSteps = p * Math.min(lmax, STRONG_WINDOW) + (1 - p) * lmax;
+    const dPrep = scheduleDepth(repeat(nPrep, effSteps), nSm);
+    const dCorr = scheduleDepth(repeat(bh, parts - 1), nSm);
+    const r = bh * parts;
+    const fwd = K.fwd * dFwd + K.fwdR * r + K.fwd0;
+    const prep = K.prep * dPrep + K.prepR * nPrep + K.prep0;
+    const corr = K.corr * dCorr + K.corrR * bh + K.corr0;
+    rows.push({ lmax, parts, r, dFwd, fwd, prep, corr, total: fwd + prep + corr });
+  }
+  const best = rows.reduce((a, row) => (row.total < a.total ? row : a), rows[0]);
+  const on = best.total < (1 - MARGIN) * tNo;
+  return { L, bh, nSm, tNo, rows, best, on, speedup: on ? tNo / best.total : 1, wave1: (bh * L) / nSm };
+}
+
+function fill(tpl: string, vars: Record<string, string | number>): string {
+  return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+}
+
+function seqLabel(idx: number): string {
+  return SEQS[idx] / 1024 + 'K · L = ' + SEQS[idx] / CHUNK;
+}
+
+function niceMax(v: number): number {
+  const exp = Math.pow(10, Math.floor(Math.log10(v)));
+  const f = v / exp;
+  const step = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
+  return step * exp;
+}
+
+function texts(res: Result, decayPct: number, c: Copy) {
+  const b = res.best;
+  const vars = {
+    bh: res.bh, sm: res.nSm, L: res.L, lmax: b.lmax, parts: b.parts, r: b.r, dfwd: Math.round(b.dFwd),
+    waves: (b.r / res.nSm).toFixed(2), w0: (res.bh / res.nSm).toFixed(2), prep: b.prep.toFixed(0),
+    corr: b.corr.toFixed(0), speed: res.speedup.toFixed(2), ratio: ((b.total / res.tNo) * 100).toFixed(0), decay: decayPct,
+  };
+  let verdict: string;
+  let tone: string;
+  if (res.on) {
+    verdict = fill(c.verdictOn, vars) + (decayPct <= 25 ? fill(c.verdictWeakDecay, vars) : '');
+    tone = 'is-good';
+  } else {
+    verdict = fill(res.bh >= res.nSm ? c.verdictFull : c.verdictMargin, vars);
+    tone = 'is-hold';
+  }
+  return {
+    decision: res.on ? fill(c.decisionOn, vars) : c.decisionOff,
+    cta: res.on ? fill(c.ctaOn, vars) : fill(c.ctaOff, vars),
+    speed: res.on ? fill(c.speedOn, vars) : c.speedOff,
+    verdict,
+    tone,
+  };
+}
+
+function chartMarkup(res: Result, c: Copy): string {
+  const X0 = 54, X1 = 570, Y0 = 174, Y1 = 34;
+  const bars = res.rows.map((row) => ({ key: String(row.lmax), fwd: row.fwd, prep: row.prep, corr: row.corr, total: row.total, chosen: res.on && row.lmax === res.best.lmax, base: false }));
+  bars.push({ key: c.noCp, fwd: res.tNo, prep: 0, corr: 0, total: res.tNo, chosen: !res.on, base: true });
+  const top = niceMax(Math.max(res.tNo, res.best.total) * 1.3);
+  const slot = (X1 - X0) / bars.length;
+  const bw = Math.min(30, slot * 0.56);
+  const y = (v: number) => Y0 - (Math.min(v, top) / top) * (Y0 - Y1);
+  const out: string[] = [];
+  for (const t of [0, top / 2, top]) {
+    const ty = y(t).toFixed(1);
+    out.push(`<line x1="${X0}" y1="${ty}" x2="${X1}" y2="${ty}" stroke="${t === 0 ? '#b9ad99' : '#eee7da'}" stroke-width="${t === 0 ? 1.2 : 1}" />`);
+    out.push(`<text x="${X0 - 6}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="#6b6356">${Math.round(t)}</text>`);
+  }
+  bars.forEach((bar, i) => {
+    const cx = X0 + slot * (i + 0.5);
+    const x = (cx - bw / 2).toFixed(1);
+    let acc = 0;
+    const segs: Array<[number, string]> = [[bar.fwd, bar.base ? '#8fb0c9' : '#2f6b9a'], [bar.prep, '#c48a3a'], [bar.corr, '#b94a34']];
+    for (const [v, color] of segs) {
+      if (v <= 0) continue;
+      const yTop = y(acc + v);
+      const yBot = y(acc);
+      acc += v;
+      if (yBot - yTop < 0.05) continue;
+      out.push(`<rect x="${x}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${(yBot - yTop).toFixed(1)}" fill="${color}" />`);
+    }
+    if (bar.total > top) {
+      out.push(`<text x="${cx.toFixed(1)}" y="${Y1 + 11}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">↑${Math.round(bar.total)}</text>`);
+    }
+    if (bar.chosen) {
+      const yt = y(bar.total);
+      out.push(`<rect x="${(cx - bw / 2 - 3).toFixed(1)}" y="${(yt - 3).toFixed(1)}" width="${(bw + 6).toFixed(1)}" height="${(Y0 - yt + 3).toFixed(1)}" rx="3" fill="none" stroke="#1f1b16" stroke-width="1.4" />`);
+      out.push(`<text x="${cx.toFixed(1)}" y="${(yt - 8).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#1f1b16">${bar.base ? c.noCp : c.autoCp}</text>`);
+    }
+    out.push(`<text x="${cx.toFixed(1)}" y="189" text-anchor="middle" font-size="11" fill="${bar.base ? '#3d372f' : '#6b6356'}"${bar.base ? ' font-weight="700"' : ''}>${bar.key}</text>`);
+  });
+  const thr = y(0.95 * res.tNo).toFixed(1);
+  out.push(`<line x1="${X0}" y1="${thr}" x2="${X1}" y2="${thr}" stroke="#86663b" stroke-width="1.4" stroke-dasharray="5 3" />`);
+  const nCand = res.rows.length;
+  const pos = Math.log2(res.wave1 / CANDIDATES[0]) + 0.5;
+  const wx = X0 + slot * Math.min(Math.max(pos, 0), nCand);
+  out.push(`<line x1="${wx.toFixed(1)}" y1="${Y1 - 6}" x2="${wx.toFixed(1)}" y2="${Y0}" stroke="#5f584d" stroke-width="1.2" stroke-dasharray="2 3" />`);
+  const tx = Math.min(Math.max(wx, X0 + 34), X1 - 34);
+  out.push(`<text x="${tx.toFixed(1)}" y="${Y1 - 10}" text-anchor="middle" font-size="10.5" fill="#5f584d">${fill(c.waveTag, { lw: res.wave1 < 10 ? res.wave1.toFixed(1) : Math.round(res.wave1) })}</text>`);
+  return out.join('');
+}
+
+const PRESET0 = copy.presets[0].vals;
+const initRes = evaluate(PRESET0[0], PRESET0[1], PRESET0[2], PRESET0[3], PRESET0[4]);
+const initText = texts(initRes, PRESET0[3], copy);
+const initChart = chartMarkup(initRes, copy);
+const initVals: Record<string, number> = { b: PRESET0[0], h: PRESET0[1], s: PRESET0[2], d: PRESET0[3] };
+const initDisplay: Record<string, string> = { b: String(PRESET0[0]), h: String(PRESET0[1]), s: seqLabel(PRESET0[2]), d: PRESET0[3] + '%' };
+
+const payload = JSON.stringify(copy);
+---
+
+<section class="fw-lab not-prose" data-widget="flashqla-wave-lab" data-payload={payload}>
+  <header class="fw-head">
+    <p class="fw-eyebrow">{copy.eyebrow}</p>
+    <h4 class="fw-title">{copy.title}</h4>
+    <p class="fw-subtitle">{copy.subtitle}</p>
+  </header>
+
+  <div class="fw-presets" role="group" aria-label="Scenario presets">
+    {copy.presets.map((p, idx) => (
+      <button type="button" class:list={['fw-preset', idx === 0 && 'is-active']} data-preset-idx={idx}>
+        {p.label}
+      </button>
+    ))}
+  </div>
+
+  <div class="fw-grid">
+    <div class="fw-controls">
+      <div class="fw-hw-row">
+        <span class="fw-hw-label">{copy.hwLabel}</span>
+        <div class="fw-hw" role="group" aria-label={copy.hwLabel}>
+          {copy.hw.map((h) => (
+            <button type="button" class:list={['fw-hw-btn', h.sm === PRESET0[4] && 'is-active']} data-sm={h.sm}>
+              {h.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {copy.sliders.map((s) => (
+        <label class="fw-slider-row">
+          <div class="fw-slider-meta">
+            <span>{s.label}</span>
+            <strong class="fw-slider-val" data-val={s.id}>{initDisplay[s.id]}</strong>
+          </div>
+          <input type="range" min={s.min} max={s.max} step={s.step} value={initVals[s.id]} data-input={s.id} />
+        </label>
+      ))}
+    </div>
+
+    <div class="fw-output">
+      <div class="fw-kpi-grid">
+        <div class="fw-kpi is-accent">
+          <span class="fw-kpi-label">{copy.kpis.decision}</span>
+          <strong class="fw-kpi-num" data-kpi-decision>{initText.decision}</strong>
+        </div>
+        <div class="fw-kpi">
+          <span class="fw-kpi-label">{copy.kpis.cta}</span>
+          <strong class="fw-kpi-num" data-kpi-cta>{initText.cta}</strong>
+        </div>
+        <div class="fw-kpi">
+          <span class="fw-kpi-label">{copy.kpis.speed}</span>
+          <strong class="fw-kpi-num" data-kpi-speed>{initText.speed}</strong>
+        </div>
+      </div>
+
+      <div class="fw-chart-box">
+        <ul class="fw-legend">
+          <li><i class="fw-sw" style="background:#2f6b9a"></i>{copy.legend.fwd}</li>
+          <li><i class="fw-sw" style="background:#c48a3a"></i>{copy.legend.prep}</li>
+          <li><i class="fw-sw" style="background:#b94a34"></i>{copy.legend.corr}</li>
+          <li><i class="fw-ln is-thr"></i>{copy.legend.thr}</li>
+          <li><i class="fw-ln is-wave"></i>{copy.legend.wave}</li>
+        </ul>
+        <svg viewBox="0 0 580 215" width="100%" role="img" aria-label={copy.title}>
+          <g data-chart set:html={initChart} />
+          <text x="312" y="208" text-anchor="middle" font-size="11.5" fill="#5f584d">{copy.axisX}</text>
+          <text x="13" y="104" text-anchor="middle" font-size="11.5" fill="#5f584d" transform="rotate(-90 13 104)">{copy.axisY}</text>
+        </svg>
+      </div>
+
+      <p class:list={['fw-verdict', initText.tone]} data-verdict>{initText.verdict}</p>
+    </div>
+  </div>
+
+  <p class="fw-note">{copy.note}</p>
+</section>
+
+<script is:inline>
+  (() => {
+    // Mirror of the frontmatter teaching model; keep both copies in sync.
+    const SEQS = [4096, 8192, 16384, 32768, 65536, 131072];
+    const CHUNK = 64;
+    const CANDIDATES = [4, 8, 16, 32, 64, 128, 256, 512];
+    const STRONG_WINDOW = 16;
+    const MARGIN = 0.05;
+    const K = { fwd: 1.0, fwdR: 0.015, fwd0: 2.0, prep: 1.8, prepR: 0.012, prep0: 1.5, corr: 12.0, corrR: 0.008, corr0: 1.2 };
+
+    function scheduleDepth(steps, nSm) {
+      if (steps.length === 0) return 0;
+      if (steps.every((s) => s === steps[0])) return Math.ceil(steps.length / nSm) * steps[0];
+      const load = new Array(nSm).fill(0);
+      for (const s of steps) {
+        let m = 0;
+        for (let i = 1; i < nSm; i++) if (load[i] < load[m]) m = i;
+        load[m] += s;
+      }
+      return Math.max(...load);
+    }
+
+    function repeat(n, v) {
+      return Array.from({ length: n }, () => v);
+    }
+
+    function evaluate(B, H, seqIdx, decayPct, nSm) {
+      const L = SEQS[seqIdx] / CHUNK;
+      const bh = B * H;
+      const p = decayPct / 100;
+      const tNo = K.fwd * scheduleDepth(repeat(bh, L), nSm) + K.fwdR * bh + K.fwd0;
+      const rows = [];
+      for (const lmax of CANDIDATES) {
+        if (lmax >= L) continue;
+        const parts = Math.ceil(L / lmax);
+        const tail = L % lmax;
+        const fwdSteps = [];
+        for (let s = 0; s < bh; s++) for (let k = 0; k < parts; k++) fwdSteps.push(k === parts - 1 && tail ? tail : lmax);
+        const dFwd = scheduleDepth(fwdSteps, nSm);
+        const nPrep = bh * (parts - 1);
+        const effSteps = p * Math.min(lmax, STRONG_WINDOW) + (1 - p) * lmax;
+        const dPrep = scheduleDepth(repeat(nPrep, effSteps), nSm);
+        const dCorr = scheduleDepth(repeat(bh, parts - 1), nSm);
+        const r = bh * parts;
+        const fwd = K.fwd * dFwd + K.fwdR * r + K.fwd0;
+        const prep = K.prep * dPrep + K.prepR * nPrep + K.prep0;
+        const corr = K.corr * dCorr + K.corrR * bh + K.corr0;
+        rows.push({ lmax, parts, r, dFwd, fwd, prep, corr, total: fwd + prep + corr });
+      }
+      const best = rows.reduce((a, row) => (row.total < a.total ? row : a), rows[0]);
+      const on = best.total < (1 - MARGIN) * tNo;
+      return { L, bh, nSm, tNo, rows, best, on, speedup: on ? tNo / best.total : 1, wave1: (bh * L) / nSm };
+    }
+
+    function fill(tpl, vars) {
+      return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+    }
+
+    function seqLabel(idx) {
+      return SEQS[idx] / 1024 + 'K · L = ' + SEQS[idx] / CHUNK;
+    }
+
+    function niceMax(v) {
+      const exp = Math.pow(10, Math.floor(Math.log10(v)));
+      const f = v / exp;
+      const step = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
+      return step * exp;
+    }
+
+    function texts(res, decayPct, c) {
+      const b = res.best;
+      const vars = {
+        bh: res.bh, sm: res.nSm, L: res.L, lmax: b.lmax, parts: b.parts, r: b.r, dfwd: Math.round(b.dFwd),
+        waves: (b.r / res.nSm).toFixed(2), w0: (res.bh / res.nSm).toFixed(2), prep: b.prep.toFixed(0),
+        corr: b.corr.toFixed(0), speed: res.speedup.toFixed(2), ratio: ((b.total / res.tNo) * 100).toFixed(0), decay: decayPct,
+      };
+      let verdict;
+      let tone;
+      if (res.on) {
+        verdict = fill(c.verdictOn, vars) + (decayPct <= 25 ? fill(c.verdictWeakDecay, vars) : '');
+        tone = 'is-good';
+      } else {
+        verdict = fill(res.bh >= res.nSm ? c.verdictFull : c.verdictMargin, vars);
+        tone = 'is-hold';
+      }
+      return {
+        decision: res.on ? fill(c.decisionOn, vars) : c.decisionOff,
+        cta: res.on ? fill(c.ctaOn, vars) : fill(c.ctaOff, vars),
+        speed: res.on ? fill(c.speedOn, vars) : c.speedOff,
+        verdict,
+        tone,
+      };
+    }
+
+    function chartMarkup(res, c) {
+      const X0 = 54, X1 = 570, Y0 = 174, Y1 = 34;
+      const bars = res.rows.map((row) => ({ key: String(row.lmax), fwd: row.fwd, prep: row.prep, corr: row.corr, total: row.total, chosen: res.on && row.lmax === res.best.lmax, base: false }));
+      bars.push({ key: c.noCp, fwd: res.tNo, prep: 0, corr: 0, total: res.tNo, chosen: !res.on, base: true });
+      const top = niceMax(Math.max(res.tNo, res.best.total) * 1.3);
+      const slot = (X1 - X0) / bars.length;
+      const bw = Math.min(30, slot * 0.56);
+      const y = (v) => Y0 - (Math.min(v, top) / top) * (Y0 - Y1);
+      const out = [];
+      for (const t of [0, top / 2, top]) {
+        const ty = y(t).toFixed(1);
+        out.push(`<line x1="${X0}" y1="${ty}" x2="${X1}" y2="${ty}" stroke="${t === 0 ? '#b9ad99' : '#eee7da'}" stroke-width="${t === 0 ? 1.2 : 1}" />`);
+        out.push(`<text x="${X0 - 6}" y="${(y(t) + 3.5).toFixed(1)}" text-anchor="end" font-size="11" fill="#6b6356">${Math.round(t)}</text>`);
+      }
+      bars.forEach((bar, i) => {
+        const cx = X0 + slot * (i + 0.5);
+        const x = (cx - bw / 2).toFixed(1);
+        let acc = 0;
+        const segs = [[bar.fwd, bar.base ? '#8fb0c9' : '#2f6b9a'], [bar.prep, '#c48a3a'], [bar.corr, '#b94a34']];
+        for (const [v, color] of segs) {
+          if (v <= 0) continue;
+          const yTop = y(acc + v);
+          const yBot = y(acc);
+          acc += v;
+          if (yBot - yTop < 0.05) continue;
+          out.push(`<rect x="${x}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${(yBot - yTop).toFixed(1)}" fill="${color}" />`);
+        }
+        if (bar.total > top) {
+          out.push(`<text x="${cx.toFixed(1)}" y="${Y1 + 11}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">↑${Math.round(bar.total)}</text>`);
+        }
+        if (bar.chosen) {
+          const yt = y(bar.total);
+          out.push(`<rect x="${(cx - bw / 2 - 3).toFixed(1)}" y="${(yt - 3).toFixed(1)}" width="${(bw + 6).toFixed(1)}" height="${(Y0 - yt + 3).toFixed(1)}" rx="3" fill="none" stroke="#1f1b16" stroke-width="1.4" />`);
+          out.push(`<text x="${cx.toFixed(1)}" y="${(yt - 8).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#1f1b16">${bar.base ? c.noCp : c.autoCp}</text>`);
+        }
+        out.push(`<text x="${cx.toFixed(1)}" y="189" text-anchor="middle" font-size="11" fill="${bar.base ? '#3d372f' : '#6b6356'}"${bar.base ? ' font-weight="700"' : ''}>${bar.key}</text>`);
+      });
+      const thr = y(0.95 * res.tNo).toFixed(1);
+      out.push(`<line x1="${X0}" y1="${thr}" x2="${X1}" y2="${thr}" stroke="#86663b" stroke-width="1.4" stroke-dasharray="5 3" />`);
+      const nCand = res.rows.length;
+      const pos = Math.log2(res.wave1 / CANDIDATES[0]) + 0.5;
+      const wx = X0 + slot * Math.min(Math.max(pos, 0), nCand);
+      out.push(`<line x1="${wx.toFixed(1)}" y1="${Y1 - 6}" x2="${wx.toFixed(1)}" y2="${Y0}" stroke="#5f584d" stroke-width="1.2" stroke-dasharray="2 3" />`);
+      const tx = Math.min(Math.max(wx, X0 + 34), X1 - 34);
+      out.push(`<text x="${tx.toFixed(1)}" y="${Y1 - 10}" text-anchor="middle" font-size="10.5" fill="#5f584d">${fill(c.waveTag, { lw: res.wave1 < 10 ? res.wave1.toFixed(1) : Math.round(res.wave1) })}</text>`);
+      return out.join('');
+    }
+
+    function initWaveLabs() {
+      document.querySelectorAll('[data-widget="flashqla-wave-lab"]').forEach((root) => {
+        if (root.dataset.bound === '1') return;
+        root.dataset.bound = '1';
+        const c = JSON.parse(root.dataset.payload || '{}');
+        const inputs = {};
+        const vals = {};
+        ['b', 'h', 's', 'd'].forEach((id) => {
+          inputs[id] = root.querySelector(`[data-input="${id}"]`);
+          vals[id] = root.querySelector(`[data-val="${id}"]`);
+        });
+        const presetBtns = root.querySelectorAll('[data-preset-idx]');
+        const hwBtns = root.querySelectorAll('[data-sm]');
+        const chart = root.querySelector('[data-chart]');
+        const kDecision = root.querySelector('[data-kpi-decision]');
+        const kCta = root.querySelector('[data-kpi-cta]');
+        const kSpeed = root.querySelector('[data-kpi-speed]');
+        const verdictEl = root.querySelector('[data-verdict]');
+        let nSm = Number(root.querySelector('.fw-hw-btn.is-active')?.dataset.sm || 132);
+
+        function setHw(sm) {
+          nSm = sm;
+          hwBtns.forEach((btn) => btn.classList.toggle('is-active', Number(btn.dataset.sm) === sm));
+        }
+
+        function render() {
+          const B = Number(inputs.b.value);
+          const H = Number(inputs.h.value);
+          const sIdx = Number(inputs.s.value);
+          const decay = Number(inputs.d.value);
+          vals.b.textContent = String(B);
+          vals.h.textContent = String(H);
+          vals.s.textContent = seqLabel(sIdx);
+          vals.d.textContent = decay + '%';
+          const res = evaluate(B, H, sIdx, decay, nSm);
+          const t = texts(res, decay, c);
+          kDecision.textContent = t.decision;
+          kCta.textContent = t.cta;
+          kSpeed.textContent = t.speed;
+          verdictEl.textContent = t.verdict;
+          verdictEl.className = 'fw-verdict ' + t.tone;
+          chart.innerHTML = chartMarkup(res, c);
+        }
+
+        presetBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const p = c.presets[Number(btn.dataset.presetIdx)];
+            if (!p) return;
+            presetBtns.forEach((b) => b.classList.remove('is-active'));
+            btn.classList.add('is-active');
+            ['b', 'h', 's', 'd'].forEach((id, i) => {
+              inputs[id].value = String(p.vals[i]);
+            });
+            setHw(p.vals[4]);
+            render();
+          });
+        });
+
+        hwBtns.forEach((btn) => {
+          btn.addEventListener('click', () => {
+            setHw(Number(btn.dataset.sm));
+            presetBtns.forEach((b) => b.classList.remove('is-active'));
+            render();
+          });
+        });
+
+        Object.values(inputs).forEach((inp) => {
+          inp.addEventListener('input', () => {
+            presetBtns.forEach((b) => b.classList.remove('is-active'));
+            render();
+          });
+        });
+
+        render();
+      });
+    }
+
+    initWaveLabs();
+    document.addEventListener('astro:after-swap', initWaveLabs);
+    document.addEventListener('languagechange', initWaveLabs);
+  })();
+</script>
+
+<style>
+  .fw-lab {
+    margin: 2rem 0;
+    padding: 1.35rem 1.4rem;
+    border: 1px solid #e2dacb;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #fcfaf5 0%, #f7f3ea 100%);
+    color: #2b2722;
+  }
+  .fw-head {
+    margin-bottom: 0.9rem;
+  }
+  .fw-eyebrow {
+    margin: 0 0 0.25rem;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #8a6b3d;
+    font-weight: 600;
+  }
+  .fw-title {
+    margin: 0 0 0.3rem;
+    font-size: 1.1rem;
+    line-height: 1.35;
+    color: #1f1b16;
+  }
+  .fw-subtitle {
+    margin: 0;
+    font-size: 0.86rem;
+    color: #5f584d;
+    max-width: 46rem;
+  }
+  .fw-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1rem;
+  }
+  .fw-preset {
+    padding: 0.4rem 0.78rem;
+    border: 1px solid #d9cfbe;
+    border-radius: 999px;
+    background: #fffdf9;
+    color: #534c42;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .fw-preset:hover {
+    border-color: #86663b;
+    color: #1f1b16;
+  }
+  .fw-preset.is-active {
+    background: #86663b;
+    border-color: #86663b;
+    color: #ffffff;
+  }
+  .fw-grid {
+    display: grid;
+    grid-template-columns: 265px 1fr;
+    gap: 1.1rem;
+    align-items: start;
+  }
+  @media (max-width: 740px) {
+    .fw-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .fw-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 0.95rem 1rem;
+    border-radius: 10px;
+    border: 1px solid #e4dccb;
+    background: #fffdf9;
+  }
+  .fw-hw-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    font-size: 0.82rem;
+    color: #464037;
+  }
+  .fw-hw {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+  .fw-hw-btn {
+    padding: 0.25rem 0.55rem;
+    border: 1px solid #d9cfbe;
+    border-radius: 999px;
+    background: #fffdf9;
+    color: #534c42;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .fw-hw-btn:hover {
+    border-color: #2f6b9a;
+    color: #1f1b16;
+  }
+  .fw-hw-btn.is-active {
+    background: #2f6b9a;
+    border-color: #2f6b9a;
+    color: #ffffff;
+  }
+  .fw-slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.82rem;
+    color: #464037;
+  }
+  .fw-slider-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+  .fw-slider-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #86663b;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+  .fw-slider-row input[type="range"] {
+    width: 100%;
+    accent-color: #86663b;
+    cursor: pointer;
+  }
+  .fw-output {
+    min-width: 0;
+  }
+  .fw-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.65rem;
+    margin-bottom: 0.75rem;
+  }
+  @media (max-width: 520px) {
+    .fw-kpi-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .fw-kpi {
+    padding: 0.65rem 0.8rem;
+    border-radius: 10px;
+    border: 1px solid #e4dccb;
+    background: #fffdf9;
+  }
+  .fw-kpi.is-accent {
+    border-color: #c8a26a;
+    background: #fff8eb;
+  }
+  .fw-kpi-label {
+    display: block;
+    font-size: 0.74rem;
+    color: #6b6356;
+    margin-bottom: 0.18rem;
+  }
+  .fw-kpi-num {
+    display: block;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.92rem;
+    line-height: 1.35;
+    color: #1f1b16;
+  }
+  .fw-chart-box {
+    border: 1px solid #e4dccb;
+    border-radius: 10px;
+    background: #fffdf9;
+    padding: 0.65rem 0.75rem 0.45rem;
+  }
+  .fw-chart-box svg {
+    display: block;
+    height: auto;
+  }
+  .fw-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.9rem;
+    margin: 0 0 0.35rem;
+    padding: 0;
+    list-style: none;
+    font-size: 0.74rem;
+    color: #5f584d;
+  }
+  .fw-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+  }
+  .fw-sw {
+    display: inline-block;
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .fw-ln {
+    display: inline-block;
+    flex: none;
+    width: 18px;
+    border-top: 1.5px dashed #86663b;
+  }
+  .fw-ln.is-wave {
+    border-top: 1.5px dotted #5f584d;
+  }
+  @media (max-width: 520px) {
+    .fw-chart-box {
+      overflow-x: auto;
+    }
+    .fw-chart-box svg {
+      min-width: 500px;
+    }
+  }
+  .fw-verdict {
+    margin: 0.75rem 0 0;
+    padding: 0.65rem 0.85rem;
+    border-radius: 8px;
+    font-size: 0.83rem;
+    line-height: 1.55;
+  }
+  .fw-verdict.is-hold {
+    background: #fbf3e4;
+    border: 1px solid #e3c79a;
+    color: #6f4a17;
+  }
+  .fw-verdict.is-good {
+    background: #edf7f1;
+    border: 1px solid #b3dac4;
+    color: #1d5437;
+  }
+  .fw-note {
+    margin: 0.85rem 0 0;
+    font-size: 0.76rem;
+    color: #776f62;
+    line-height: 1.45;
+  }
+</style>

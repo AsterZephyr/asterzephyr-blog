@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 548" width="960" height="548" role="img" aria-label="Kernel fusion boundaries, HBM round-trips, and hardware and multi-GPU scope across the FLA, FlashQLA, and cuDNN GDN backends">
+  <defs>
+  <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" /></marker>
+  <marker id="arr-warm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" /></marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" /></marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#3c8a60" /></marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#c48a3a" /></marker>
+  </defs>
+  <rect width="960" height="548" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="18" font-weight="700" fill="#1f1b16">Kernel Fusion Boundaries Across Three GDN Backends</text>
+  <text x="32" y="60" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" fill="#6b6356">Coarser fusion removes HBM round-trips, but narrows hardware coverage and multi-GPU flexibility</text>
+  <rect x="20" y="80" width="920" height="122" rx="12" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <line x1="204" y1="94" x2="204" y2="188" stroke="#e2dacb" stroke-width="1.2" />
+  <text x="36" y="112" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#1f1b16">FLA v0.5.1</text>
+  <text x="36" y="134" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Triton</text>
+  <text x="36" y="151" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Multi-kernel stages</text>
+  <rect x="20" y="214" width="920" height="158" rx="12" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <line x1="204" y1="228" x2="204" y2="358" stroke="#e2dacb" stroke-width="1.2" />
+  <text x="36" y="246" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#1f1b16">FlashQLA v0.1.4</text>
+  <text x="36" y="268" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">TileLang</text>
+  <text x="36" y="285" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">SM90/100/103/120/121</text>
+  <rect x="20" y="384" width="920" height="118" rx="12" fill="#fffdf9" stroke="#e2dacb" stroke-width="1.3" />
+  <line x1="204" y1="398" x2="204" y2="488" stroke="#e2dacb" stroke-width="1.2" />
+  <text x="36" y="416" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="14" font-weight="700" fill="#1f1b16">NVIDIA cuDNN</text>
+  <text x="36" y="438" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Blackwell only</text>
+  <text x="36" y="455" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">SM100/103</text>
+  <rect x="220.0" y="96" width="168" height="52" rx="8" fill="#f7f3ec" stroke="#a89f90" stroke-width="1.3" />
+  <text x="304.0" y="118" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12" font-weight="700" text-anchor="middle" fill="#1f1b16">Intra-Chunk Prep</text>
+  <text x="304.0" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" text-anchor="middle" fill="#5f584d">(KK<tspan dy="-4" font-size="0.72em">T</tspan><tspan dy="4">​</tspan>, Inv)</text>
+  <path d="M 389.0 122.0 L 391.0 122.0" fill="none" stroke="#b94a34" stroke-width="1.6" marker-end="url(#arr-red)" />
+  <rect x="393.0" y="110.0" width="92" height="24" rx="12" fill="#fbefea" stroke="#b94a34" stroke-width="1.2" />
+  <text x="439.0" y="126.0" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#b94a34">HBM spill</text>
+  <path d="M 486.0 122.0 L 488.0 122.0" fill="none" stroke="#b94a34" stroke-width="1.6" marker-end="url(#arr-red)" />
+  <rect x="490.0" y="96" width="168" height="52" rx="8" fill="#f7f3ec" stroke="#a89f90" stroke-width="1.3" />
+  <text x="574.0" y="127" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12" font-weight="700" text-anchor="middle" fill="#1f1b16">State Recurrence</text>
+  <path d="M 659.0 122.0 L 661.0 122.0" fill="none" stroke="#b94a34" stroke-width="1.6" marker-end="url(#arr-red)" />
+  <rect x="663.0" y="110.0" width="92" height="24" rx="12" fill="#fbefea" stroke="#b94a34" stroke-width="1.2" />
+  <text x="709.0" y="126.0" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#b94a34">HBM spill</text>
+  <path d="M 756.0 122.0 L 758.0 122.0" fill="none" stroke="#b94a34" stroke-width="1.6" marker-end="url(#arr-red)" />
+  <rect x="760.0" y="96" width="168" height="52" rx="8" fill="#f7f3ec" stroke="#a89f90" stroke-width="1.3" />
+  <text x="844.0" y="127" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12" font-weight="700" text-anchor="middle" fill="#1f1b16">Output Pass</text>
+  <rect x="220" y="164" width="251.72000000000003" height="24" rx="12" fill="#fbefea" stroke="#e7c3b8" stroke-width="1" />
+  <text x="233" y="180" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="600" fill="#b94a34">Multi-kernel launches, HBM round-trips</text>
+  <rect x="220.0" y="292" width="212" height="62" rx="8" fill="#f3f7fb" stroke="#2f6b9a" stroke-width="1.4" />
+  <text x="326.0" y="318" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#1f1b16">Chunk-Level Fusion</text>
+  <text x="326.0" y="337" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" text-anchor="middle" fill="#5f584d">KK<tspan dy="-4" font-size="0.72em">T</tspan><tspan dy="4">​</tspan> + Gate-Free Inv A'</text>
+  <path d="M 433.0 323.0 L 466.0 323.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="468.0" y="292" width="212" height="62" rx="8" fill="#f3f7fb" stroke="#2f6b9a" stroke-width="1.4" stroke-dasharray="6 4" />
+  <text x="574.0" y="318" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#1f1b16">Partition/Seq CP</text>
+  <text x="574.0" y="337" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" text-anchor="middle" fill="#5f584d">Decay-Aware Prep + Fix</text>
+  <path d="M 681.0 323.0 L 714.0 323.0" fill="none" stroke="#2f6b9a" stroke-width="1.6" marker-end="url(#arr-blue)" />
+  <rect x="716.0" y="292" width="212" height="62" rx="8" fill="#f3f7fb" stroke="#2f6b9a" stroke-width="1.4" />
+  <text x="822.0" y="318" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#1f1b16">Partition-Level Fusion</text>
+  <text x="822.0" y="337" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" text-anchor="middle" fill="#5f584d">Recurrence + Output + Warp Spec</text>
+  <path d="M 351.44 290 C 351.44 258, 381.44 258, 411.44 258 L 736.56 258 C 766.56 258, 796.56 258, 796.56 288" fill="none" stroke="#c48a3a" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arr-amber)" />
+  <rect x="450.11" y="246" width="247.78" height="24" rx="12" fill="#fbf3e4" stroke="#c48a3a" stroke-width="1.2" />
+  <text x="574.0" y="262" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#8a5a1c">Bypassed by Auto CP when B*H is large</text>
+  <rect x="220" y="402" width="392" height="82" rx="8" fill="#f1f7f3" stroke="#3c8a60" stroke-width="1.5" />
+  <text x="236" y="430" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#1f1b16">Single Persistent Kernel</text>
+  <text x="236" y="452" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">L2 Norm + Gate + Cumsum + Inv + Recurrence + Out</text>
+  <path d="M 613 443 L 650 443" fill="none" stroke="#b94a34" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-red)" />
+  <rect x="652" y="402" width="276" height="82" rx="8" fill="#fbefea" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="6 4" />
+  <text x="666" y="426" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="13" font-weight="700" fill="#b94a34">Hardware &amp; Multi-GPU Scope</text>
+  <text x="666" y="447" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">SM100/SM103 only;</text>
+  <text x="666" y="464" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">multi-GPU CP orchestrated via *_summary ops</text>
+  <path d="M 32 524 L 58 524" fill="none" stroke="#2f6b9a" stroke-width="2" />
+  <text x="66" y="528" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">On-chip dataflow</text>
+  <path d="M 191.04000000000002 524 L 217.04000000000002 524" fill="none" stroke="#b94a34" stroke-width="2" />
+  <text x="225.04000000000002" y="528" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">HBM round-trip / scope limit</text>
+  <path d="M 421.36 524 L 447.36 524" fill="none" stroke="#c48a3a" stroke-width="2" stroke-dasharray="5 4" />
+  <text x="455.36" y="528" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Helvetica Neue, sans-serif" font-size="11" fill="#5f584d">Auto CP bypass</text>
+</svg>

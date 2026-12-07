@@ -1,0 +1,329 @@
+---
+title: "FlashQLA：线性注意力怎样把百万上下文跑并行"
+date: 2026-12-07
+tags:
+  - 技术报告解读
+  - 系统与工程
+category: "技术分享"
+summary: "Gated DeltaNet 把计算量降到了线性，但在低批量、少头数的长上下文场景下，chunk 间的串行依赖会让大部分 GPU SM 闲置；直接拆段做 Context Parallelism，预处理又会吃掉 50.8% 的前向耗时。这篇拆解 FlashQLA 怎样用衰减截断、Auto CP、Dual CP 和算子融合把预处理压低，再结合 H200 与 RTX PRO 6000 实测负例和 NVIDIA cuDNN 论文，标出它在百万上下文混合模型里的适用边界。"
+draft: false
+---
+
+import Callout from '../../components/blog/Callout.astro'
+import Figure from '../../components/blog/Figure.astro'
+import TechGraph from '../../components/blog/TechGraph.astro'
+import Steps from '../../components/blog/Steps.astro'
+import StepItem from '../../components/blog/StepItem.astro'
+import FlashQlaWaveLab from '../../components/blog/FlashQlaWaveLab.astro'
+
+> 原论文：*FlashQLA: Efficient Context Parallelism for Gated DeltaNet*，Xi Lin 等 15 人（浙江大学 & Alibaba Token Hub），`arXiv:2611.32039v1`，提交日期 2026-11-24（封面日期 2026-11-25），全文 22 页含附录 A 至 E。<br />
+> [arXiv](https://arxiv.org/abs/2611.32039) · [QwenLM/FlashQLA](https://github.com/QwenLM/FlashQLA)（核验至 `ba07c78`，2026-12-02；`v0.1.4` 为 `be1dd8e`） · [早期技术博客](https://qwen.ai/blog?id=flashqla)<br />
+> 反面对照：NVIDIA *cuDNN Linear Attention*（`arXiv:2611.36424v2`，2026-11-26 发布，2026-11-30 更新）。本文成文日期为 2026-12-07；性能数字全部取自两篇论文、官方仓库日志与公开模型配置，教学算例和 Amdahl 反推会单独注明。
+
+线性注意力把计算复杂度从序列长度的平方降到了线性，并不等于它天然容易在 GPU 上跑满。以 Gated DeltaNet（GDN）为例，在训练和 prefill 阶段，虽然分块（chunk）内部可以靠矩阵乘法并行，相邻分块之间依然存在前后状态依赖（自回归 decode 每次只吐一个 token，受显存带宽限制，没有序列长度可拆，不在本文加速范围内）。当单卡只有很少几条长序列，或者模型按张量并行（TP）切分后每张卡分到的头数不多时，整张 GPU 上大多数 SM（流式多处理器）都在空等。
+
+把长序列切段做上下文并行（Context Parallelism，CP）可以补出并行度，但每段的入口状态依赖前文，必须先做一轮边界状态预处理。在 8 卡 1M token 的配置下，Flash Linear Attention（FLA `v0.5.1`）里的 KCP（Kimi K3 提出的跨卡上下文并行）光是预处理就占掉了 **50.8%** 的前向时间。FlashQLA 的提速来自三条线：按每个头的衰减速度截断历史回溯、在卡内和卡间共享一次摘要准备（Dual CP），以及按 GPU 执行波次边界自动选切分长度（Auto CP）。不过算子跑快不等于整模型同比例提速，在 `Qwen3.8-2.4T-A95B` 32K TP8 的真实测量里，GDN 算子前向快了 **3.25 倍**，整模型首字延迟（TTFT）只下降约 **5%**，受限于 GDN 本身占总耗时的比例。
+
+如果对 GDN 为什么进入混合架构还不熟，可以先看站内 [Qwen3.8-Flash-Next 技术报告深读](/blog/qwen38-next-技术报告深读)（那篇也简单提到了 FlashQLA 的早期版本）；关于跨卡仿射状态组合的基础推导，站内 [Kimi K3 技术报告深读](/blog/kimi-k3-技术报告深读) 的长上下文并行一节已经写过。为了把篇幅留在并行调度与算子边界上，这篇刻意不讨论四件事：不重做 GDN 与全注意力的架构选型消融，不讲 TileLang 语法教程，不展开 `Qwen4-35B-A3B` 的通用能力评测，也不猜测未公开的 cuDNN 底层汇编实现。
+
+## 线性注意力也会卡并行，KCP 为什么把一半时间花在预处理
+
+标准分块 GDN 把连续 64 个 token 打包成一个块，用扩展 WY 表示（把块内串行改写成稠密矩阵乘法的技巧）让块内并行计算。可块与块之间依然是串行递推：算完上一块的隐藏状态，下一块才能接着算。
+
+这条串行链在常规大 batch 训练里藏得住，因为每条序列、每个注意力头都能分到一个线程块（CTA），总并发度是批量乘以头数。到了长上下文推理或者高 TP 切分场景，情况就变了。比如 8 卡 TP 跑单条 32K 提示词，单卡分到 1 条序列、16 个头，总并发只有 16 个 CTA；而一张 H200 有 132 个 SM，一张 GB200 有 148 至 152 个 SM（NVIDIA cuDNN 论文测试卡为 152 个 SM），近九成算力单元只能干坐着等这 16 条串行链一步步往前爬。
+
+要让闲置的 SM 干活，只能沿序列长度切段，把一条长序列拆成多段同时算。麻烦在于，后一段不知道前一段算完后留下的状态是什么。Kimi K3 的 KCP 给出的解法分两步：第一轮预处理先让每一段都假装从零状态出发，各自并行跑完本地 token，记下两份摘要，一份是这段自己从零累积出的终态，另一份是这段对任意外来输入施加的整体压缩与变换；第二轮再按先后顺序，把这几份体量很小的段级摘要串起来，还原出每一段真正的入口状态。拿到准确入口后，第三步所有分段就能彻底并行跑完主计算。
+
+用一个简单的 1D 标量算例可以在十秒内算明白这套合并规则（真实计算里状态和转移都是矩阵，这里压缩成单个数字只为演示）。假设一段序列切成两段：第一段从零出发算出终值 `2`；第二段从零出发算出终值 `3`，同时它对入口状态施加 `0.5` 倍衰减。如果把两段各自从零算出的结果直接相加，会得到 `2 + 3 = 5`，这是错的。正确做法是把第一段留下的入口状态 `2` 乘上第二段的累计转移 `0.5`，再加上第二段自己的增量 `3`，得到 `0.5 * 2 + 3 = 4`。
+
+对照论文 Eq. (8) 到 (11)，这套规则写成矩阵形式很清晰。设单块长度为 $$C = 64$$，第 $$c$$ 块的隐藏状态为 $$S_{[c]}$$，块内键矩阵为 $$K_{[c]}$$、累计衰减对角阵为 $$\Gamma_{[c]}$$、扩展 WY 辅助矩阵为 $$U_{[c]}$$ 和 $$W_{[c]}$$，单个 chunk 的状态更新对输入状态是仿射关系：
+
+```math
+\begin{aligned}
+S_{[c]} &= M_{[c]} S_{[c-1]} + E_{[c]} \\
+M_{[c]} &:= \gamma_{[c],C} \left(I - K_{[c]}^{\top}\Gamma_{[c]}^{-1} W_{[c]}\right), \quad E_{[c]} := \gamma_{[c],C} K_{[c]}^{\top}\Gamma_{[c]}^{-1} U_{[c]}
+\end{aligned}
+```
+
+这里 $$M_{[c]}$$ 表示单块对入口状态施加的转移矩阵，$$E_{[c]}$$ 表示单块不依赖入口状态的本地贡献，$$\gamma_{[c],C}$$ 是整块的累计衰减标量。把整条序列的 $$L$$ 个块切成 $$N$$ 个分区后，第 $$i$$ 个分区含 $$l_i$$ 个块，预处理阶段先从零状态 $$\tilde{S}^{(i)}_{[0]} = 0$$ 并行滚动出本地终态 $$\tilde{S}^{(i)}_{[l_i]}$$ 和累计转移矩阵 $$M^{(i)}_{[l_i \leftarrow 1]} = M^{(i)}_{[l_i]} \cdots M^{(i)}_{[1]}$$。边界修正阶段再按分区顺序套用同一条仿射式，恢复出下一分区的真实入口状态：
+
+```math
+S^{(i)}_{[l_i]} = \tilde{S}^{(i)}_{[l_i]} + M^{(i)}_{[l_i \leftarrow 1]} S^{(i)}_{[0]}
+```
+
+回到刚才的 1D 算例，第二段的入口状态 `2` 对应 $$S^{(2)}_{[0]}$$，累计转移 `0.5` 对应 $$M^{(2)}_{[l_2 \leftarrow 1]}$$，从零滚出的终值 `3` 对应 $$\tilde{S}^{(2)}_{[l_2]}$$，算出的 `4` 就是真实终态 $$S^{(2)}_{[l_2]}$$。
+
+问题也正好出在这两份摘要上。为了拿到每个分区的本地终态和累计转移矩阵，预处理阶段得把分区里的每个块完整串行扫一遍，还要连乘转移矩阵，计算量几乎追平主前向本身。论文在 8 卡 1M token 序列上实测，FLA KCP 的边界状态预处理吃掉了 **50.8%** 的前向总时间（§1 第 1 页，§2.2 第 4 页）。原本为了加速拆出的序列并行，一半收益先交给了预处理。
+
+## 衰减感知准备：按每个头的遗忘速度截断回溯
+
+常规预处理把所有注意力头一视同仁，哪怕某个头只记住最近几百个 token，依然要从分区开头一路扫到结尾，并且辛苦累乘整段的转移矩阵。
+
+实际模型里的衰减门控并不均匀。如果某个头在最近一两千个 token 里，就已经把更早的历史衰减到几乎为零，那么在分区交界处，往前推一小段从零开始滚出来的状态，和从整段最开头滚出来的状态几乎没有差别。反过来，遗忘很慢、确实需要跨远距离记忆的头，保留完整历史计算和转移矩阵累乘即可。只要按头的实时遗忘速度分流，强衰减头既不用扫前面那一大截旧块，也彻底省掉了整段转移矩阵的连乘。
+
+拿一个方便心算的数值走一遍。假设某个头每经过 1 个块（64 个 token），旧记忆就衰减到一半（`0.5` 倍），而我们把可以忽略的累计衰减门槛设在百万分之四十五左右（即 `e^-10 ≈ 4.54e-5`）。往前数 15 个块（960 个 token）时，累计衰减因子是 `0.5^15 ≈ 3.05e-5`，已经严格跌破 `4.54e-5`。如果前一个分区本来有 256 个块（16,384 个 token），常规准备要扫完 256 块并做 256 次矩阵转移累加；衰减截断后，这个头只需要从零状态滚完末尾 15 块，前面 241 块和整套转移矩阵连乘全部跳过。
+
+论文用 Eq. (12) 到 (17) 把在线判定写成了闭式规则。对第 $$h$$ 个头，在边界块 $$c$$ 处向前累加 log 门控值，找到累计衰减首次严格低于阈值 $$\mathrm{TOL} = e^{-10}$$ 的最短块数 $$K_{c, h}$$，并将第 $$i$$ 个分区入口边界处的窗口简记为 $$K_i$$：
+
+```math
+\begin{aligned}
+D_h(c - k + 1, c) &:= \prod_{r=c-k+1}^{c} \gamma_{[r],C,h} \\
+K_{c, h} &:= \min \{1 \le k \le c : D_h(c - k + 1, c) < \mathrm{TOL}\} \\
+\hat{S}^{(i)}_{[0]} &=
+\begin{cases}
+\tilde{S}^{(i-1)}_{[l_{i-1}], K_i}, & K_i \le K_{\max} \\
+\tilde{S}^{(i-1)}_{[l_{i-1}]} + M^{(i-1)}_{[l_{i-1}\leftarrow 1]} \hat{S}^{(i-1)}_{[0]}, & K_i > K_{\max}
+\end{cases}
+\end{aligned}
+```
+
+式子里的 $$K_{\max}$$ 直接取前一个分区的长度 $$l_{i-1}$$。对照上面的算例：`0.5^15 ≈ 3.05e-5` 对应 $$D_h$$，`15` 块对应 $$K_i$$，`256` 块对应 $$K_{\max}$$。只要 $$K_i \le K_{\max}$$，说明更早分区的历史传到这里已经衰减到阈值以下，这个边界就被判为强衰减，直接用截断窗口的零状态滚出值 $$\tilde{S}^{(i-1)}_{[l_{i-1}], K_i}$$ 顶替真实入口状态；一旦 $$K_i > K_{\max}$$，说明记忆跨过了整段分区，照旧走下面那条全历史仿射修正路径。
+
+真实模型里有多少头能走捷径，论文在 `Qwen3.8-27B` 和 `Qwen3.8-2.4T-A95B` 的 32K 序列上做了统计（阈值 $$\mathrm{TOL} = e^{-10}$$）。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig1-decay-distribution.png" alt="论文 Figure 1，展示 Qwen3.8-27B 与 Qwen3.8-2.4T-A95B 在 32K 序列、TOL=e^-10 阈值下各层 GDN 头衰减窗口小于 1K、2K、8K、32K 的占比，均值小于 8K 的比例分别为 66.9% 和 80.7%。" caption="Qwen3.8-27B 有 66.9%、Qwen3.8-2.4T-A95B 有 80.7% 的头在 e^-10 阈值下衰减窗口短于 8K token，这是截断准备能省下大头计算的前提。来源：arXiv:2611.32039v1 Figure 1，PDF 第 5 页。" />
+
+同一组实验还检查了这些窗口在不同输入之间的波动幅度。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig2-decay-input-dependence.png" alt="论文 Figure 2，展示 24 条 32K 序列上每个 GDN 头衰减窗口的几何均值与对数空间正负一倍标准差阴影带，窗口随输入明显变化。" caption="同一个头的衰减窗口随输入内容明显波动，不能离线写死静态头掩码，因此 FlashQLA 改由在线累加 log-gate 实时计算 K_i。来源：arXiv:2611.32039v1 Figure 2，PDF 第 5 页。" />
+
+正因为窗口长短随输入文本动态变化，FlashQLA 利用现成的门控值在线做一次轻量前缀和判定，而不是离线写死静态配置表。
+
+从数学上看，截断误差能不能被累计衰减压住，藏着一个隐含前提。论文在 Eq. (15) 到 (16) 把单块转移拆成标量衰减与内容变换两部分：$$M_{[c]} = \gamma_{[c],C} \bar{M}_{[c]}$$。按照 Eq. (8) 与 Eq. (9) 递推，截断引入的初始误差 $$\Delta S_{[b-K_{b, h}]}$$ 经过保留窗口内的 $$K_{b, h}$$ 个块（从 $$b - K_{b, h} + 1$$ 到 $$b$$）传到边界 $$b$$ 时变成（注：论文印刷版 Eq. 16 把连乘下界笔误写成了 $$b - K_{b, h}$$，按 Eq. 9 和 Eq. 12 的块数对齐应为 $$b - K_{b, h} + 1$$）：
+
+```math
+\Delta S_{[b]} = \left(\prod_{c=b-K_{b, h}+1}^{b} \gamma_{[c],C}\right) \bar{M}_{[b]} \cdots \bar{M}_{[b-K_{b, h}+1]} \Delta S_{[b-K_{b, h}]}
+```
+
+只有当内容矩阵连乘 $$\bar{M}_{[b]} \cdots \bar{M}_{[b-K_{b, h}+1]}$$ 不放大误差时，前面的小因子 $$\mathrm{TOL} = e^{-10}$$ 才真正兜得住。对照 GDN 的原始定义可以验证这一点：每个 token 的 key 都经过 L2 归一化（$$\|k_t\|_2 = 1$$），更新强度 $$\beta_t \in (0, 1)$$，于是单步算子 $$I - \beta_t k_t^\top k_t$$ 是对称正定矩阵，特征值全部落在 $$(0, 1]$$ 内，谱范数不超过 1；多个收缩算子相乘后，整块的 $$\|\bar{M}_{[c]}\|_2 \le 1$$ 依然成立（我们在随机归一化输入上做了数值复核，满足收缩性且 Eq. 30 拆解残差为 `1.11e-16`）。
+
+<Callout type="warning" title="论文未覆盖的精度与反向边界">
+虽然理论收缩性和 `TOL = e^-10` 听起来很保险，但原论文全文没有汇报该阈值下的数值误差分布、训练 loss 曲线对比或长上下文大海捞针（NIAH）召回消融。此外，§7.1 的合成评测直接固定了 75% 强衰减头、25% 弱衰减头的配比；如果你的训练早期 checkpoint 或特定任务衰减偏慢（比如后文会看到的 NVIDIA cuDNN 评测直接把门控全设成 1），衰减截断带来的加速会明显缩水甚至归零。
+</Callout>
+
+## Auto CP：固定切分和按 SM 均分为什么都会失手
+
+拿到衰减截断之后，卡内 CP 马上要面对下一个工程问题：一条序列到底切多长，或者干脆要不要开卡内 CP？切得太粗，闲置 SM 填不满；切得太细，分区数一多，每个分区的启动开销和后面的串行边界修正核（`correct_h`）就会把省下来的时间吃回去。
+
+GPU 按整波（execution wave）往 SM 上派发线程块，耗时随并发度呈阶梯跳变。假设显卡有 132 个 SM，任务正好生成 132 个 CTA，1 个波次跑完；如果切分长度稍微偏了一点，生成 140 个 CTA，多出来的 8 个块就会拖出第 2 个波次，其余 124 个 SM 全程陪等，延迟直接跳台阶。Auto CP 抓住的就是这个台阶效应：在线枚举所有可能的分块长度太慢，不如只盯着刚好填满 1 波、2 波、3 波的切分边界附近挑几个候选点，用轻量线性模型算一遍总耗时，再跟不开 CP 比一比。
+
+具体落地分成三步。先是按核函数拟合线性延迟代理（Eq. 18 至 20）：
+
+```math
+\hat{t}_\kappa(x) = a_\kappa d_\kappa(x) + b_\kappa R_\kappa(x) + c_\kappa, \qquad \widehat{T}(x) = \sum_{\kappa \in \mathcal{K}(x)} \hat{t}_\kappa(x)
+```
+
+这里 $$R_\kappa(x)$$ 是总 CTA 数，用来算启动与调度开销；$$d_\kappa(x)$$ 叫关键调度深度（critical schedule depth），算法把所有 CTA 各自的工作步数贪心塞到当前最闲的 SM 上，取最忙那颗 SM 累计的总耗时上限（makespan）；系数 $$a_\kappa, b_\kappa, c_\kappa$$ 按硬件架构和核函数族离线最小二乘拟合，保存在仓库的 `coefs/<arch>.csv` 里。
+
+第二步是波次边界搜索（Eq. 21 至 22）。对于一个包含 $$B$$ 条变长序列（长度分别占 $$L_b$$ 个块）、$$H$$ 个头和 $$N_{\text{sm}}$$ 颗 SM 的负载，大致填满 $$w$$ 个执行波次的切分长度是：
+
+```math
+l_{\max}^{(w)} \approx \frac{H \sum_{b=1}^{B} L_b}{w N_{\text{sm}}}
+```
+
+拿 `Qwen3.8-2.4T-A95B` TP8 单条 32K 序列套一下：`B = 1`，`H = 16`，`L = 512` 个块，放到 `132` 个 SM 的 H200 上。代入 `w = 1` 得到 $$l_{\max}^{(1)} \approx 16 \times 512 / 132 \approx 62$$ 个块，Auto CP 就会重点评估附近支持的长度（比如 64 个块），而不会盲扫几十个无效点。在代码实现上，`autocp.decide()` 只凭形状元数据（序列块数、`H`、`N_sm`）就能在 CPU 端完成决策，不引入 GPU 到 CPU 同步，也兼容 CUDA Graph（传入门控张量 `g` 时则可进一步启用衰减感知深度估计）。
+
+第三步决定开不开 CP。论文 Eq. (23) 写的是只要最优 CP 预测耗时低于不开 CP（$$\widehat{T}(x(l_{\max}^*)) < \widehat{T}(x_\varnothing)$$）就开启；但核对 `QwenLM/FlashQLA` 仓库代码（`autocp/README.md`，commit `ba07c78`）会发现，真实上线代码加了一道 **5% 安全边际**：只有当 $$T_{\text{cp}} < T_{\text{nocp}} \cdot (1 - 0.05)$$ 时才启用，避免收益接近持平时被线上抖动反杀。
+
+下面的交互沙盘按 Eq. (18) 至 (23) 和 `margin = 0.05` 还原了这套波次边界与开关决策逻辑。可以切换四个真实配置，也可以试着把强衰减头比例拉到 `0%`，观察预处理成本抬升后最优切分和开关怎么变化。
+
+<FlashQlaWaveLab lang="zh" />
+
+论文在 §7.5 用 90 组涵盖不同长度、批量、变长分布和头数的负载测了 Auto CP 的决策质量（Figure 12）：推理场景选到全局最优的比例是 **94.4%**，平均相对延迟损失（regret）仅 **0.15%**；训练场景选到最优的比例是 **90.0%**，平均相对延迟损失 **0.37%**。和静态策略的直接对比见 Figure 13。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig13-autocp-vs-static.png" alt="论文 Figure 13，对比固定 l_max=32、静态硬件启发式和 Auto CP 在推理与训练下各头数配置的相对延迟，Auto CP 全部最低，推理下相对静态启发式最高快约 3 倍。" caption="在 1K 到 32K 序列和 H=8 到 64 的测试里，Auto CP 全线快于固定 l_max=32 和静态硬件启发式，推理场景相对后者最高拉开约 3 倍差距。来源：arXiv:2611.32039v1 Figure 13，PDF 第 16 页。" />
+
+读 §7.5 原文时还有一个容易忽略的细节：第 15 页正文把硬件启发式基线写成 `l_max = ceil(N_sm / (B * H))`。从量纲上看，`N_sm / (B * H)` 算出来更像是每条头链该切出多少个分区，而不是每个分区包含多少个块（除非再拿总块数 `L` 去除）。无论这里是否是正文排版笔误，Figure 13 体现出的物理结论是一致的：只盯着填满 SM、不算准备和修正成本的静态规则，在短序列或中等头数下很容易过度切分，推理延迟最高被拖慢到 Auto CP 的 3 倍。
+
+## Dual CP 与 Zigzag 兼容：把 8 卡预处理从 8.617 ms 压到 1.907 ms
+
+单卡切分理顺之后，把上下文拉到 1M token，单卡显存和算力都不够，必须引入跨卡 CP。可 8 卡平分 1M 序列后，每张卡上还有 128K token。如果此时单卡头数少（例如 `H = 16`），只做卡间 KCP，每张卡内部的 SM 照样吃不饱。
+
+最省事的想法是把两层直接叠在一起：先跑一遍卡间 KCP 算出每张卡的入口状态，各卡拿到入口后再对自己本地的 128K 做一遍卡内 CP。这么写的问题很直接：同一批块在卡间准备里被扫了一遍，到了卡内准备里又被重扫一遍，原本已经很重的预处理直接翻倍。
+
+FlashQLA 的 Dual CP 换了思路：既然每段本地计算都是仿射变换，仿射变换满足结合律，两段摘要本身就能直接合并成一段大摘要，根本不用回头碰原始 token。于是每张卡只按卡内分区做一次摘要准备（强衰减头照样按衰减窗口截断），然后用极轻量的聚合算子把本卡这几个小分区摘要按顺序滚成一份卡级摘要；跨卡 `All-Gather` 交换的只是这份卡级摘要，数据量与序列长度无关（以 `d_k = d_v = 128`、FP32 存储估算，单个头的终态与转移矩阵共 `128 KB`，32 个头每张卡只传 `4 MB`，无论是 64K 还是 1M 长度都保持常数）；各卡算出自己的卡级入口状态后，再下传给本卡各个小分区，最后全部小分区并行跑主核。
+
+这套向上聚合、顶层扫描、向下分发的两级结构，本质上就是并行算法里经典的 **Blelloch 并行前缀扫描（parallel prefix scan）**，只不过扫描对象换成了满足结合律、但不满足交换律的仿射算子对。
+
+<TechGraph src="/images/posts/flashqla-线性注意力百万上下文并行/dual-cp-flow.svg" title="DUAL CP SHARED SUMMARIES VS NAIVE STACKING" alt="Dual CP 共享摘要流程与朴素双层叠加对照图：上方主路径为卡内单次摘要准备、卡内轻量聚合、跨卡 All-Gather 与修正、卡内分级修正、分区并行主计算，预处理 1.907 ms；下方标出朴素双层叠加因重复扫描耗时 8.617 ms（慢 4.52 倍），以及短序列高头数下 Auto CP 关闭卡内 CP 回退到单层卡间 CP 的边界分支。" caption="Dual CP 用一次卡内准备加轻量聚合取代朴素双层重扫，把 8 卡 1M H=32 的预处理压低 4.52 倍，并在短序列高头数时通过 Auto CP 回退到单层卡间 CP。" />
+
+核心的两步聚合与分级修正对应论文 Eq. (25) 至 (28)。记第 $$i$$ 张卡上的第 $$j$$ 个本地分区为 $$(i, j)$$，包含 $$l_{i, j}$$ 个块，前 $$j$$ 个本地分区累计含 $$L_{i, j}$$ 个块。卡内向上聚合从空前缀 $$\tilde{S}^{(i)}_{[0]} = 0$$、$$M^{(i)}_{[0\leftarrow 1]} = I$$ 开始，逐个合并本地分区摘要，最后得到整卡摘要 $$(\tilde{S}^{(i)}_{[l_i]}, M^{(i)}_{[l_i\leftarrow 1]})$$：
+
+```math
+\begin{aligned}
+\tilde{S}^{(i)}_{[L_{i, j}]} &= \tilde{S}^{(i, j)}_{[l_{i, j}]} + M^{(i, j)}_{[l_{i, j}\leftarrow 1]} \tilde{S}^{(i)}_{[L_{i, j-1}]} \\
+M^{(i)}_{[L_{i, j}\leftarrow 1]} &= M^{(i, j)}_{[l_{i, j}\leftarrow 1]} M^{(i)}_{[L_{i, j-1}\leftarrow 1]}
+\end{aligned}
+```
+
+跨卡 `All-Gather` 换回各卡摘要后，先按卡序推出第 $$i + 1$$ 张卡的入口状态 $$S^{(i+1)}_{[0]} = \tilde{S}^{(i)}_{[l_i]} + M^{(i)}_{[l_i\leftarrow 1]} S^{(i)}_{[0]}$$，各卡再独立把 $$S^{(i, 1)}_{[0]} = S^{(i)}_{[0]}$$ 按同样公式往本卡各个小分区递推。由于聚合操作只碰区区几个分区摘要，不再扫原始块，额外开销极小。论文 Figure 4 给出了 8 卡 1M、32 头下的实测拆解。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig4-dualcp-prep-breakdown.png" alt="论文 Figure 4，8 卡 1M 序列 H=32 下 FlashQLA Dual CP 预处理总耗时 1.907 ms，对比朴素双层叠加 8.617 ms（快 4.52 倍），右上角放大显示聚合与修正合计约 0.2 ms。" caption="8 卡 1M 序列 H=32 时，Dual CP 消除了卡内与卡间的重复准备，将预处理总耗时从 8.617 ms 降到 1.907 ms（4.52 倍），其中聚合与修正合计仅约 0.2 ms。来源：arXiv:2611.32039v1 Figure 4，PDF 第 8 页。" />
+
+这套分层摘要顺手解决了一个混合模型训练里的棘手问题：**Zigzag CP 兼容**（附录 E）。现代长上下文训练框架为了让因果全注意力层在多卡间负载均衡，通常会采用 Zigzag 切分，也就是把序列首尾两段不连续的切片配对塞给同一张卡（比如卡 0 拿第 1 段和最后 1 段）。如果 GDN 层不支持这种乱序排布，每过几层就得全网重排 token，通信成本极高。
+
+Dual CP 把这个问题隔离在了卡间边界修正这一小步里：每张卡照常为自己手里那两段本地切片算出摘要，跨卡 `All-Gather` 之后，只把体量很小的段级摘要按原始序列顺序重新排好、串接还原出每个切片的真实入口状态，完全不需要搬动 token 张量。入口还原后，每个切片在卡内都是普通连续序列，卡内 CP 和 Auto CP 一行逻辑都不用改。论文报告，在他们的评测中支持 Zigzag 排布对整体训练性能没有可察觉的影响。
+
+训练场景还有一个容易被忽略的显存账：开启 CP 之后，为了在反向传播时还原各分区的梯度，系统需要为每个分区暂存中间边界状态和转移矩阵（NVIDIA cuDNN 论文 §8 也明确指出，FlashQLA 在 FLA 保存输入、块级门控前缀和与求逆矩阵的基础上，开启 CP 时会额外缓存分段状态与转移矩阵）。切得越细，并行度越高，但这部分前向到反向的激活暂存也会线性上升，这也是 Auto CP 在训练模式下必须把前反向整体纳入建模的原因之一。
+
+## 算子协同与数值稳定：把门控提出求逆，把状态留在 FP32
+
+算法把大块冗余砍掉之后，剩下的耗时就看 GPU 算子怎么写。FlashQLA 在 TileLang 上做了三件紧扣 CP 调度的底层改动：代数化简、FP32 累加提升稳定性，以及按并行粒度分层的核函数融合。
+
+先看代数化简。标准分块 GDN 在计算每个块内部的三角求逆时，把随 token 累积衰减的门控直接塞进了求逆矩阵里面：这不仅让求逆本身被迫绑定门控缩放，还会在后面构造状态更新时反复乘除极小的衰减值，容易触发低精度下溢。观察标准 Eq. (3) 里的 $$A_{[c]} = (I + \operatorname{StrictLower}(B_{[c]} \Gamma_{[c]} K_{[c]} K_{[c]}^\top \Gamma_{[c]}^{-1}))^{-1}$$（其中 $$B_{[c]}$$ 是更新强度 $$\beta$$ 组成的对角阵），因为对角阵左右相乘不会破坏严格下三角结构，可以直接把累计门控对角阵 $$\Gamma_{[c]}$$ 从求逆里提出来（Eq. 29 至 30，附录 B 推导）：
+
+```math
+A'_{[c]} = \left(I + \operatorname{StrictLower}\left(B_{[c]} K_{[c]} K_{[c]}^\top\right)\right)^{-1}, \qquad A_{[c]} = \Gamma_{[c]} A'_{[c]} \Gamma_{[c]}^{-1}
+```
+
+这一提有两个直接好处。第一，三角求逆 $$A'_{[c]}$$ 彻底摆脱门控依赖，代入 $$U_{[c]}$$ 和 $$W_{[c]}$$ 后前后多余的 $$\Gamma_{[c]}$$ 和 $$\Gamma_{[c]}^{-1}$$ 直接消掉；剩下的相对衰减比 $$\gamma_{[c],C} / \gamma_{[c],t}$$ 可以改写为对数差再取指数 $$\exp(\log \gamma_{[c],C} - \log \gamma_{[c],t})$$，避开累乘下溢和不稳定除法（Eq. 42）。第二，单块转移矩阵化简成了 $$M_{[c]} = \gamma_{[c],C}(I - K_{[c]}^\top A'_{[c]} B_{[c]} K_{[c]})$$，门控标量可以留在对数域单独累加，不再反复混进低精度矩阵乘法里。
+
+接着是长分区的数值稳定问题。即使把标量衰减拆出去了，计算累计转移矩阵 $$\bar{M}^{(i)}_{[j\leftarrow 1]} = \bar{M}^{(i)}_{[j]} \bar{M}^{(i)}_{[j-1\leftarrow 1]}$$ 时，如果每一步都在 BF16 下做完整矩阵相乘，整张矩阵每过一个块都会被重新舍入一次，长分区下来误差会越滚越大。FlashQLA 把单位阵 $$I$$ 单独拆出来，改写成增量减法（Eq. 32，附录 C.2）：
+
+```math
+\bar{M}^{(i)}_{[j\leftarrow 1]} = \bar{M}^{(i)}_{[j-1\leftarrow 1]} - K_{[j]}^{(i)\top} A'^{(i)}_{[j]} B^{(i)}_{[j]} K^{(i)}_{[j]} \bar{M}^{(i)}_{[j-1\leftarrow 1]}
+```
+
+改写之后，运行中的累计转移矩阵全程留在 FP32 累加器里，只有右侧的增量项走低精度 Tensor Core 矩阵乘，避免了整张矩阵反复降精度舍入。在仓库提交里也能看到团队对数值精度的持续补强：`v0.1.4` 专门在 CP 路径补加了 `TF32x3/FP32` 校正（用三次 TF32 矩阵乘拆解逼近 FP32 精度）。
+
+最后是核函数融合边界与手工 warp 特化（§6.2 至 6.3）。FlashQLA 顺着 CP 的并行粒度拆分融合边界：块内 `KK^T` 和去门控三角求逆 $$A'_{[c]}$$ 融成一个块级网格核；边界准备用分区级网格，边界修正用序列级网格，保持阶段同步；拿到准确入口后，主状态递推和输出计算再融成一个分区级核函数。在融合核内部，用 TileLang 做手工 warp 特化（让不同线程束明确分工）：生产者线程束专门异步预取下一块数据，消费者线程束组一边跑矩阵乘一边重叠执行逐元素算子。
+
+把 FLA、FlashQLA 和两天后 NVIDIA 发布的 cuDNN Linear Attention 摆在同一条流水线上，三套算子的融合边界和适用约束差别很直接。
+
+<TechGraph src="/images/posts/flashqla-线性注意力百万上下文并行/kernel-fusion-boundaries.svg" title="GDN KERNEL FUSION BOUNDARIES ACROSS BACKENDS" alt="三套 GDN 算子融合边界对比图：第一行 FLA v0.5.1 分三个独立 kernel 且中间张量频繁写回 HBM；第二行 FlashQLA v0.1.4 按 Chunk 级、分区/序列级 CP 与分区级主融合三层组织，并在 B*H 足够大时由 Auto CP 跳过 CP 准备；第三行 NVIDIA cuDNN 采用单常驻 kernel 全融合，同时标出仅支持 Blackwell SM100/SM103 及多卡需由外层框架编排的边界。" caption="FLA 多阶段写回 HBM、FlashQLA 按 CP 并行粒度三层融合、cuDNN 走单常驻核全融合；融合越激进，单卡峰值越高，但硬件覆盖和多卡编排约束也越强。" />
+
+## 实测成绩单、cuDNN 对照与 Qwen4-35B-A3B 落地选型
+
+看性能数字之前，先把评测口径摆在桌面。原论文 §7.1 写明测试版本为 FlashQLA `v0.1.4`（TileLang `v0.1.12`）对比 FLA `v0.5.1`，BF16 精度，`d_k = d_v = 128`，合成测试按 **75% 强衰减头 + 25% 弱衰减头** 生成门控。有一处信息论文没有写全：§7.1 只说测试跑在一台八卡服务器上，没有写出具体 GPU 型号；对照官方仓库日志，项目实际维护了 `H200 x 8`、`GB200 x 4`、`RTX 5090 x 2` 和 `RTX PRO 6000` 四套公开实测。
+
+单卡维度上，合成测试里 FlashQLA 在 8K 至 32K 序列长度下的前向比 FLA 快 **1.7 到 3.1 倍**，32K 打包序列（1 至 8 条）的反向多数配置超过 2 倍、最高 **4.4 倍**（Figure 5 至 6）。反向测试里还有一个很实用的现象：总 token 固定 32K，把序列条数从 8 条压到 1 条时，FLA 因为序列间并发掉光而明显变慢，FlashQLA 靠卡内切分把延迟压得几乎持平，这在流水线并行（PP）训练里能少造不少气泡。
+
+放到真实激活和门控分布上，论文在 `Qwen3.8-2.4T-A95B` TP8 测了所有 GDN 层的平均前向耗时（Table 1）：
+
+<div className="overflow-x-auto [&_table]:min-w-[600px]">
+
+| 上下文长度（TP8） | FLA `v0.5.1` (ms) | FlashQLA `v0.1.4` (ms) | 算子前向加速 | 整模型 TTFT 变化 |
+| --- | ---: | ---: | ---: | --- |
+| 32K | 2.309 | 0.711 | 3.25× | 降低约 5% |
+| 64K | 4.630 | 1.299 | 3.56× | 论文未报告 |
+
+</div>
+
+数据来源：`arXiv:2611.32039v1` Table 1 与 §7.2 正文（PDF 第 12 页）。
+
+这组数字值得按 Amdahl 定律反算一下（以下为本文估算，假设算子加速不改变与其他模块的重叠关系）。32K 下算子快了 3.25 倍，整模型 TTFT 降了约 5%，代回 `0.05 / (1 - 1 / 3.2475)`，意味着在这套配置里 GDN 算子本身只占整模型 TTFT 的 **约 7.2%**。剩下的大头是 MoE 投影、QSA（Qwen 稀疏注意力）和 TP 通信。算子再快，整模型收益的天花板也被占比锁住了。
+
+拉到 8 卡 64K 至 1M 上下文，Dual CP 的优势就明显得多。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig7-multi-gpu-fwd.png" alt="论文 Figure 7，8 卡 64K 到 1M 前向延迟对比（H=16、32、64），FlashQLA Dual CP 相对 FLA KCP 最高快 4.8 倍；在 H=64 下朴素双层叠加慢于单层 FlashQLA KCP。" caption="8 卡 64K 到 1M 前向测试中，FlashQLA Dual CP 相对 FLA KCP 最高快 4.8 倍（H=16）；而在 H=64 时，朴素双层叠加反而慢于单层 FlashQLA KCP。来源：arXiv:2611.32039v1 Figure 7，PDF 第 13 页。" />
+
+前向加反向合测（Figure 8）里，因为反向计算量更大，卡内 CP 摊薄预处理的空间更足，Dual CP 相对 FLA KCP 最高快 **4.4 倍**；从 1 卡扩到 8 卡的前向加反向强扩展（Figure 9，`H = 16, T = 1M`，各自归一化到自身单卡耗时）里，Dual CP 跑到 **6.45 倍**，FLA KCP 是 **4.34 倍**。下面这张累计消融图拆出了每一项改动到底贡献了多少。
+
+<Figure src="/images/posts/flashqla-线性注意力百万上下文并行/fig10-optimization-breakdown.png" alt="论文 Figure 10，H=16、1M 序列下相对单卡 FLA 的累计前向加速：算子融合 1.45 倍，加 Auto CP 到 2.81 倍，加衰减感知准备到 3.67 倍，加 8 卡 Dual CP 到 14.30 倍。" caption="H=16、1M 序列下，相对单卡 FLA v0.5.1，单靠算子融合只快 1.45 倍；叠加 Auto CP、衰减感知准备与 8 卡 Dual CP 后，累计前向加速拉到 14.30 倍。来源：arXiv:2611.32039v1 Figure 10，PDF 第 14 页。" />
+
+不过只看论文里的亮眼倍数容易产生错觉。翻完官方仓库的两份原始日志（`benchmark_cp_results_H200x8.txt` 和 `benchmark_results_pro6000.txt`），可以清楚看到 FlashQLA 什么时候占大便宜、什么时候反而吃亏（表中 `H_qk/H_v` 记为 `h16/64` 等格式，表示 QK 头数与 V 头数的分组配比）：
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| 硬件与日志来源 | 负载配置（`H_qk/H_v`） | FlashQLA 耗时 | 对照基线耗时 | 比值（大于 1 为 FlashQLA 快） | 现象解读 |
+| --- | --- | ---: | ---: | ---: | --- |
+| `H200 x 8` 前向 | `1x32768`（每卡 `4K`）`h16/64` | `1.147 ms` (Dual) | `1.018 ms` (Inter-only) | **0.89×** | 基准脚本强制开启双层 CP；每卡短片且头数达 64，卡内切分净亏 |
+| `H200 x 8` 前向 | `1x32768`（每卡 `4K`）`h64/64` | `1.136 ms` (Dual) | `1.089 ms` (Inter-only) | **0.96×** | 同理，头数充足时短片应由 Auto CP 判停退回单层卡间 CP |
+| `H200 x 8` 训练 | `1x1048576` `h16/16` | `45.427 ms` (Inter) → `8.839 ms` (Dual) | `39.948 ms` (FLA KCP) | `0.88×` → **4.52×** | 低头数长序列只开卡间 CP 反而慢于 FLA，必须配卡内 CP |
+| `RTX PRO 6000` 单卡前向 | `1x32768` TP8（`H_v = 8`） | `0.452 ms` | `2.853 ms` (FlashInfer `0.6.14`) | **6.31×** | 极低头数单条长序列，卡内 CP 正中靶心 |
+| `RTX PRO 6000` 单卡前向 | `4096x8` TP4（`H_v = 16`） | `0.519 ms` | `0.370 ms` (FlashInfer `0.6.14`) | **0.71×** | 8 条短序列并发已够（`B*H = 128`），不开 CP 时 FlashInfer 单核更轻 |
+| `RTX PRO 6000` 单卡前向 | `16384+16384` TP1（`H_v = 64`） | `2.016 ms` | `1.427 ms` (FlashInfer `0.6.14`) | **0.71×** | 高头数双条序列（`B*H = 128`），CP 收益消失，差距回到基础核效率 |
+
+</div>
+
+数据来源：`QwenLM/FlashQLA` 仓库 `benchmark/benchmark_cp_results_H200x8.txt`（FLA `0.5.1`）与 `benchmark/benchmark_results_pro6000.txt`（FlashInfer `0.6.14`、FLA `0.5.1`）。
+
+这两组负例并不和前面的 Auto CP 结论矛盾，反而把它的边界交代清楚了：在 `H200 x 8` 的 `32K h16/64` 日志里，基准脚本显式比较了 `qla_dual` 和 `qla_inter`，证明短片高头数硬开卡内 CP 确实会变慢，线上必须靠 Auto CP 关掉卡内切分；而在 `RTX PRO 6000`（188 个 SM）的 `4096x8` TP4 里，即便 `B * H = 128` 仍略低于 SM 总数，但每条序列只有 64 个块、切分摊薄空间极小，此时不开 CP 的竞争回到了基础融合核本身，FlashInfer `0.6.14` 的单核启动与访存开销更轻。换句话说，要不要开 CP 不能只看 `B * H` 和 SM 数的比值，还得同时看每条序列的块数 `L`。
+
+再把视角拉宽一层。FlashQLA 论文提交两天后，NVIDIA 发布了 `cuDNN Linear Attention`（`arXiv:2611.36424v2`，11-26 发布、11-30 更新），直接在单卡 GB200 上把 FlashQLA 放进基线对比：低并发（`B * H = 16`）前向快 FlashQLA **1.4 到 2.2 倍**，反向快 **1.1 到 1.8 倍**；满载区（`B = 4` 等）前向快 **2.7 到 3.2 倍**，反向快 **1.4 到 2.0 倍**。
+
+这组差距不是偶然，但读懂它必须同时看到架构差异和评测口径差异。架构上，cuDNN 把 L2 归一化、门控变换、前缀和（cumsum）、求逆、递推和输出全部焊进一个单常驻 kernel（persistent kernel），并且取消了衰减跳过前的 warmup 扫描（当单卡切分段数 `P >= 3` 时直接跑全摘要）。评测口径上，cuDNN 论文 Section 8 与 Table 10 藏着两条关键边界：第一，它测的是旧版 `FlashQLA v0.1.3`（commit `da06429d`）和 `FLA 0.6.0`，不是 FlashQLA 论文用的 `v0.1.4`；第二，cuDNN 把所有测试的衰减门控全部设成了 **1**（原文写明这是任何数据依赖方法的最坏情况），直接把 FlashQLA 的衰减截断打成了零收益。反过来，cuDNN 当前也有清晰限制：硬件只覆盖 Blackwell 数据中心卡 **SM100/SM103**，不支持 Hopper（SM90）或工作站 Blackwell（RTX 5090 / RTX PRO 6000 的 SM120/SM121）；多卡方面，虽然 Section 6.6 提供了 `*_summary` 原语，但实测只做了单卡，没有端到端给出 8 卡 Dual CP、Auto CP 和 Zigzag 编排。
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| 对比维度 | FlashQLA (`v0.1.4`) | NVIDIA cuDNN (`2611.36424v2`) | FlashInfer (`0.6.14`) | FLA (`v0.5.1 / 0.6.0`) |
+| --- | --- | --- | --- | --- |
+| 硬件覆盖 | SM90 / 100 / 103 / 120 / 121 | 仅 SM100 / SM103 | 广泛 NVIDIA GPU | 广泛 Triton 支持架构 |
+| 单卡满载峰值 | 高（多阶段按粒度融合） | **最高**（GB200 单常驻核） | 批量短序列表现极稳 | 通用基线，多阶段写回 HBM |
+| 衰减截断优化 | 有（在线 `TOL=e^-10`） | 无（取消 warmup，抗全 1 门控） | 无 | 无 |
+| 多卡 1M + Zigzag | **开箱即用**（Dual CP + Auto CP） | 提供 `*_summary` 原语，需外层编排 | 侧重单卡推理服务 | 支持单层 FlashQLA KCP |
+
+</div>
+
+最后落回到实际模型。刚开源配置的 `Qwen4-35B-A3B` 延续了 `Qwen3.8-Flash-Next` 的三比一混合比例，把原生长上下文从 256K 拉到了 **1M**：全模型 40 层里包含 **30 层 GDN** 和 10 层 QSA；GDN 侧是 `linear_num_key_heads = 16`、`linear_num_value_heads = 32`、`head_dim = 128`；QSA 的索引预算维持在 2,048 token 不变，满窗稀疏比从 256K 时的 `0.78%` 降到了 1M 时的 `0.20%`。更重要的是，相比 `Qwen3.8-2.4T-A95B` 每 token 激活 95B 参数的巨型 MoE，`Qwen4-35B-A3B` 的激活参数只有约 3B，MoE 占比大幅缩小后，30 层 GDN 在整模型 prefill 与训练里的耗时权重会高出不少。以 32 个 value head 计算，一旦按 TP4 或 TP8 切分，单卡只剩 `H_v = 8` 或 `4` 个头，正好落在 `B * H << N_sm` 的严重饥饿区：
+
+- **8 卡 Hopper（H100 / H200）或混合架构 1M 训练与推理（含 Zigzag CP）**：直接选 FlashQLA，靠 Dual CP + Auto CP 解决多卡编排与低头数并行。
+- **单卡或自建编排的 GB200（SM100 / SM103）**：单核极限性能优先试 NVIDIA cuDNN（尤其衰减较慢或高并发 `B * H` 满载任务）；需要现成 Zigzag + 8 卡 Dual CP 时再对照实测。
+- **工作站 Blackwell（RTX 5090 / RTX PRO 6000，SM120 / SM121）**：cuDNN 尚未覆盖，长单条低头数（TP4/TP8）选 FlashQLA，高并发多条短批（`B * H` 偏高且单序列偏短）优先测 FlashInfer。
+
+在真把生产集群切到 FlashQLA 之前，有三项几乎零成本的核查值得先跑一遍：
+
+<Steps>
+  <StepItem title="先量真实的 GDN 耗时占比">
+    在目标模型和常见序列长度下打一次端到端 profile。如果 GDN 占整个 prefill 或单步训练时间不到 10%（就像 `Qwen3.8-2.4T-A95B` 32K 里约 7.2%），换算子对端到端吞吐的拉动天然有限，优先级不应排在 MoE 或通信优化前面。
+  </StepItem>
+  <StepItem title="核对 SM 架构、CUDA 版本并按具体卡型重标定 Auto CP">
+    确认环境满足 CUDA 12.8 及以上（SM121 需要 CUDA 13.0 及以上）。注意仓库自带的 `coefs/sm90.csv`、`sm100.csv`、`sm120.csv` 是按架构大类分的，不是按具体卡型分的；像 H100 与 H200（同属 SM90，HBM 带宽不同）或 RTX 5090 与 RTX PRO 6000（同属 SM120，SM 数和带宽不同），换卡上线前最好跑一遍 `scripts/fit_autocp.sh` 重拟合系数，避免波次判断跑偏。
+  </StepItem>
+  <StepItem title="在真实模型门控分布上做一次误差抽检">
+    针对训练早期 checkpoint 或微调后门控分布变化较大的模型，用单层真实激活对比开启和关闭衰减截断（`TOL = e^-10`）的最大绝对误差与余弦相似度，确认截断率与精度都在可接受区间，再全量放开。
+  </StepItem>
+</Steps>
+
+## 附录：关键符号、Eq. 30 推导摘要与版本口径
+
+### 关键符号速查
+
+<div className="overflow-x-auto [&_table]:min-w-[640px]">
+
+| 符号 | 含义 | 首次作用环节 |
+| --- | --- | --- |
+| $$C, L, B, H$$ | chunk 长度（64）、单序列块数、批量大小、头数 | 分块 GDN 与并行度分析 |
+| $$S_{[c]}, M_{[c]}, E_{[c]}$$ | 第 $$c$$ 块终态、块转移矩阵、块本地贡献 | KCP 仿射展开（Eq. 8） |
+| $$K_{[c]}, V_{[c]}, \Gamma_{[c]}, B_{[c]}$$ | 块内键矩阵、值矩阵、累计衰减对角阵、更新强度对角阵 | 扩展 WY 与去门控求逆 |
+| $$\tilde{S}^{(i)}_{[l_i]}, M^{(i)}_{[l_i\leftarrow 1]}$$ | 第 $$i$$ 分区零状态滚出终态与累计转移矩阵 | 摘要准备与修正（Eq. 10 至 11） |
+| $$\gamma_{[c],C}, \mathrm{TOL}, K_{c, h}$$ | 整块衰减标量、衰减阈值（$$e^{-10}$$）、回溯块数 | 衰减感知准备（Eq. 12 至 17） |
+| $$d_\kappa(x), R_\kappa(x), l_{\max}$$ | 关键调度深度（贪心 makespan）、总 CTA 数、最大分区块数 | Auto CP 延迟模型与波次搜索（Eq. 18 至 23） |
+| $$A'_{[c]}, \bar{M}_{[c]}$$ | 去门控三角求逆矩阵、去标量衰减后的内容转移矩阵 | 代数化简与 FP32 累加（Eq. 29 至 32） |
+
+</div>
+
+### Eq. 30 去门控求逆推导摘要（附录 B）
+
+由 Eq. (3) 可知 $$A_{[c]}^{-1} = I + \operatorname{StrictLower}(B_{[c]} \Gamma_{[c]} K_{[c]} K_{[c]}^\top \Gamma_{[c]}^{-1})$$。因为 $$B_{[c]}$$ 与 $$\Gamma_{[c]}$$ 都是对角矩阵，二者可交换且对角左右乘不改变严格下三角结构，因此：
+
+```math
+A_{[c]}^{-1} = \Gamma_{[c]} \left(I + \operatorname{StrictLower}\left(B_{[c]} K_{[c]} K_{[c]}^\top\right)\right) \Gamma_{[c]}^{-1} = \Gamma_{[c]} {A'_{[c]}}^{-1} \Gamma_{[c]}^{-1}
+```
+
+两边同时求逆即得 $$A_{[c]} = \Gamma_{[c]} A'_{[c]} \Gamma_{[c]}^{-1}$$（Eq. 30）。代回 $$U_{[c]}$$ 与 $$W_{[c]}$$，得到 $$\Gamma_{[c]}^{-1} W_{[c]} = A'_{[c]} B_{[c]} K_{[c]}$$ 与 $$\Gamma_{[c]}^{-1} U_{[c]} = A'_{[c]} B_{[c]} \Gamma_{[c]}^{-1} V_{[c]}$$，门控矩阵从求逆与转移项里彻底剥离。
+
+### 跨报告版本与测试口径对照
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| 来源 | FlashQLA 版本 | FLA 版本 | 硬件平台 | 门控测试条件 |
+| --- | --- | --- | --- | --- |
+| FlashQLA 论文 (`2611.32039v1`) | `v0.1.4` (`TileLang 0.1.12`) | `v0.5.1` | 8 卡服务器（论文未具名型号） | 合成 75% 强衰减 / 25% 弱衰减；Table 1 用真实激活 |
+| `QwenLM/FlashQLA` 官方日志 | `v0.1.4` 至 `ba07c78` | `v0.5.1` | `H200 x 8` / `RTX PRO 6000`（含 `FlashInfer 0.6.14`） | 仓库基准脚本默认配置 |
+| NVIDIA cuDNN 论文 (`2611.36424v2` Table 10) | `v0.1.3` (`da06429d`) | `v0.6.0` (`9f38d249`) | 单卡 `GB200`（SM100/SM103） | 衰减门控全设为 `1`（关闭数据依赖截断） |
+
+</div>
+
+### 参考资料
+
+1. Xi Lin, Chengruidong Zhang, Huiqiang Jiang, et al. *FlashQLA: Efficient Context Parallelism for Gated DeltaNet*. arXiv:2611.32039v1, Nov 2026. https://arxiv.org/abs/2611.32039
+2. QwenLM. *FlashQLA Official Repository* (checked at commit `ba07c78`, release `v0.1.4` `be1dd8e`, including `autocp/README.md` and `benchmark/` logs). https://github.com/QwenLM/FlashQLA
+3. NVIDIA. *cuDNN Linear Attention: Optimized Mamba-2, GDN, GDP, KDA, and GDN-2 Kernels for NVIDIA GPUs*. arXiv:2611.36424v2, Nov 2026. https://arxiv.org/abs/2611.36424
+4. Songlin Yang, Jan Kautz, Ali Hatamizadeh. *Gated Delta Networks: Improving Mamba2 with Delta Rule*. ICLR 2025. https://proceedings.iclr.cc/paper_files/paper/2025/hash/4904fad153f6434a7bcf04465d4be2cc-Abstract-Conference.html
+5. Kimi Team. *Kimi K3: Open Frontier Intelligence* (KDA Context Parallelism). arXiv:2607.24653, 2026. https://arxiv.org/abs/2607.24653
+6. Qwen Team. *On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability*. arXiv:2608.30320v1, Aug 2026. https://arxiv.org/abs/2608.30320
+7. Qwen Team. *FlashQLA: CP-/Bwd-Friendly Fused Linear Attention Kernels for GDN* (Technical Blog). Apr 2026. https://qwen.ai/blog?id=flashqla
+8. Songlin Yang, Yu Zhang. *FLA: A Triton-Based Library for Hardware-Efficient Implementations of Linear Attention Mechanism*. https://github.com/fla-org/flash-linear-attention
+9. Lei Wang, Yu Cheng, Yining Shi, et al. *TileLang: Bridge Programmability and Performance in Modern Neural Kernels*. ICLR 2026. https://proceedings.iclr.cc/paper_files/paper/2026/hash/76fb92288bf90360c527efb0d1c2aba6-Abstract-Conference.html
+10. Zihao Ye, Lequn Chen, Ruihang Lai, et al. *FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving*. MLSys 2025. https://proceedings.mlsys.org/paper_files/paper/2025/hash/dbf02b21d77409a2db30e56866a8ab3a-Abstract-Conference.html

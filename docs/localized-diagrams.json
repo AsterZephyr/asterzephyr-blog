@@ -262,5 +262,17 @@
     "target": "/images/posts/empathy-and-verification-for-unfamiliar-industries/empathy-verification-v2-en.svg",
     "sourceHash": "b24137b23ba00ca0e44466ef9ac0277a8f8aaf256aa92602a5441fef23c49798",
     "targetHash": "3929f30848b95b06b0ea76918a6c857d0a8a2ce4f4d071a18a85b1c282f281d7"
+  },
+  {
+    "source": "/images/posts/flashqla-线性注意力百万上下文并行/dual-cp-flow.svg",
+    "target": "/images/posts/flashqla-线性注意力百万上下文并行/dual-cp-flow-en.svg",
+    "sourceHash": "3ae803c46cdd80a6203c9f96be43a0c254d03e32bbd224f0e5c3de1e4b59a999",
+    "targetHash": "59a48477b197668f52d585b35e5d6ac077d32885736fd3ccf9b85916f69be952"
+  },
+  {
+    "source": "/images/posts/flashqla-线性注意力百万上下文并行/kernel-fusion-boundaries.svg",
+    "target": "/images/posts/flashqla-线性注意力百万上下文并行/kernel-fusion-boundaries-en.svg",
+    "sourceHash": "b0db817256c5d96f23eacfacd8ebe8d64d6d0244669d1d421f4cf1066f3e6387",
+    "targetHash": "7987878ab62740c151fe42d164ef886d593e851e39e8dd4f90793d86fa5e80d5"
   }
 ]
