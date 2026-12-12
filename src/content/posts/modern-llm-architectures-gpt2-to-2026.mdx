@@ -4,26 +4,22 @@ date: 2026-12-12
 tags:
   - AI 与机器学习
 category: "技术分享"
-summary: "以 Zachary Huang 两小时架构长视频为主线，围绕单张 80GB H100 的权重显存、单 token 计算和 KV Cache 三项硬件开销，拆解从 2019 年 GPT-2 到 2026 年 DeepSeek-V4 与 Kimi K3 等开源模型的架构演进，并补充在线 Softmax 数值稳定、生产批处理和线性注意力并行边界等工程校准。"
+summary: "围绕单张 80GB H100 的权重显存、单 token 计算和 KV Cache 三项硬件开销，拆解从 2019 年 GPT-2 到 2026 年 DeepSeek-V4 与 Kimi K3 等开源模型的架构演进，并补充在线 Softmax 数值稳定、生产批处理和线性注意力并行边界等工程校准。"
 draft: false
 ---
 
 import Callout from '../../components/blog/Callout.astro'
 import Figure from '../../components/blog/Figure.astro'
 
-> 原视频：*Give Me 2 Hours, I'll Make LLM Architectures Click Forever*，Zachary Huang（`@ZacharyLLM`，Microsoft AI MTS），2026 年 11 月 29 日发布，时长 `1:50:58`，共 13 章。<br />
-> [YouTube 原片](https://www.youtube.com/watch?v=CRHeytFA65g) · [无音效版](https://youtu.be/tma0szmtBtI)<br />
-> 本文严格沿用原视频的四问十三章主线，直接复用原视频 1080p 矢量动画定格帧（每张图均标注原片时间戳），同时结合原始论文与站内既有深读文章核对了关键参数、修正了语音识别偏差，并在几处教学简化位置补充了线上工程边界。
-
 每隔几个月，开源社区就会冒出一批新模型：DeepSeek、Kimi、Qwen、GLM、MiniMax、Gemma、Mistral、LongCat。随手点开它们的 `config.json`，迎面就是满屏陌生字段：`num_key_value_heads`、`kv_lora_rank`、`sliding_window`、`linear_attention_layers`、`index_topk`、`896 experts`。
 
 看晕不是你的问题。每家实验室都在各自的论文里用自己的术语讲故事，每一篇又叠在十几篇前序论文之上。但退后一步看，这团乱麻其实异常整齐。**2026 年几乎所有前沿开源大模型，骨架依然是 2019 年 GPT-2 的那一块积木。** 注意力层接一层多层感知机（MLP），在一根残差流上重复堆叠。过去七年的架构创新，本质上是各家实验室轮流替换其中的一两个零件，用来少付三笔硬件预算中的某一笔：权重显存、每个 token 的计算量，或者长上下文的 KV Cache。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/01-open-models-overview.png" alt="2024 年 7 月以来 45 个开源模型中的 16 个代表架构卡片总览，从 2019 年的 GPT-2 基线一路排列到 2026 年底的 DeepSeek-V4.1-Flash、Kimi K3、Qwen3.8、MiniMax-M3、LongCat-2.5 和 DiffusionGemma" caption="2024 年 7 月以来 45 个开源模型中的 16 个代表架构。它们看似形态各异，底层仍是同一块 GPT-2 积木加上不同零件替换。来源：Zachary Huang 原视频 00:16 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/01-open-models-overview.png" alt="2024 年 7 月以来 45 个开源模型中的 16 个代表架构卡片总览，从 2019 年的 GPT-2 基线一路排列到 2026 年底的 DeepSeek-V4.1-Flash、Kimi K3、Qwen3.8、MiniMax-M3、LongCat-2.5 和 DiffusionGemma" caption="2024 年 7 月以来 45 个开源模型中的 16 个代表架构。它们看似形态各异，底层仍是同一块 GPT-2 积木加上不同零件替换。" />
 
-这些零件替换省下来的开销非常实在。Kimi K3 总参数量高达 2.78 万亿（视频口播约称 2.8T），但生成每个 token 实际只调用 1042 亿参数（约 104B）。DeepSeek-V4 处理 100 万 token 上下文时，KV Cache 只需上一代 V3.2 的十分之一，到了 V4.1-Flash 更是压到了单 token 890 字节。
+这些零件替换省下来的开销非常实在。Kimi K3 总参数量高达 2.78 万亿，但生成每个 token 实际只调用 1042 亿参数（约 104B）。DeepSeek-V4 处理 100 万 token 上下文时，KV Cache 只需上一代 V3.2 的十分之一，到了 V4.1-Flash 更是压到了单 token 890 字节。
 
-全篇按原视频的四个核心问题展开，把这十六次零件替换一次讲透：
+全篇围绕四个核心问题展开，把这十六次零件替换一次讲透：
 
 1. GPT 模块里装着什么，它要付哪三笔预算？
 2. 怎样不让注意力随着上下文变长越跑越贵？
@@ -50,7 +46,7 @@ import Figure from '../../components/blog/Figure.astro'
 
 **第三件核心零件是残差流（Residual Stream），原则只有四个字：叠加，而非重写。** 如果每过一层就把向量从头改写一遍，原始词义过几层就会衰减殆尽，深层网络根本训不动。2015 年 ResNet 给出的办法是 $$x + f(x)$$：每个子层只算出一个「修改量」加回到主干上。哪怕修改量是零，原信号也能毫发无损地穿过去。在每一层之前套上一层 LayerNorm 稳住数值范围，把「LayerNorm -> Attention -> 叠加 -> LayerNorm -> MLP -> 叠加」打包成一个块，堆 12 层就是 GPT-2，堆 32 层、宽度拉到 4,096 维就是 Sam 的 Llama 3.1 8B。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/02-gpt-block-three-parts.png" alt="GPT-2 模块的三件核心组件并排对比：Attention 像会议室连线让每个 token 读取前文，MLP 让每个 token 走进独立房间单独计算，Residual Stream 负责只叠加修改量而不覆盖原信号" caption="同一句 11 个 token 穿过的三件核心组件：Attention 负责跨位置通信，MLP 负责单位置深度加工，残差流保证深层信号不丢失。来源：Zachary Huang 原视频 13:11 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/02-gpt-block-three-parts.png" alt="GPT-2 模块的三件核心组件并排对比：Attention 像会议室连线让每个 token 读取前文，MLP 让每个 token 走进独立房间单独计算，Residual Stream 负责只叠加修改量而不覆盖原信号" caption="同一句 11 个 token 穿过的三件核心组件：Attention 负责跨位置通信，MLP 负责单位置深度加工，残差流保证深层信号不丢失。" />
 
 ### 为什么聊天必须留 KV Cache，以及 H100 上的「办公桌与走廊」
 
@@ -74,12 +70,12 @@ I_{\text{ridge}} = \frac{989\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295\text{
 
 每从书架搬 1 字节数据走到办公桌，办公桌本来能做 295 次浮点运算。但 Decode 阶段一次只吐 1 个 token，搬过来一整个权重（2 字节）只做 1 次乘加（2 FLOPs），算术强度只有区区 1 FLOP/byte。**全世界算得最快的办公桌，99% 的时间都在发呆等走廊送书。** 这就是典型的**显存带宽受限（Memory-Bound）**。短对话时每吐一个字只需搬 16 GB 权重，理论上限约 209 token/s。上下文涨满 128K 后，每吐一个字要搬 16 GB 权重加 17 GB KV Cache 共 33 GB，速度直接腰斩到约 100 token/s。Prefill 则完全相反，几万个 token 一起进门，搬一次权重能让全员共用，办公桌才能真正忙起来。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/03-h100-desk-hallway.png" alt="Sam 的 H100 办公桌与走廊硬件示意图：计算核心峰值 989 TFLOP/s，HBM 80 GB 书架存放 16 GB 权重与 17 GB KV Cache，显存带宽 3.35 TB/s，算术强度低于约 295 FLOPs/byte 即落入显存带宽受限区" caption="为什么大 KV Cache 不只是占显存，还会把生成速度拖慢一半：Decode 阶段算术强度远低于 H100 的 295 FLOPs/byte 拐点，绝大部分时间都在等 HBM 搬运数据。来源：Zachary Huang 原视频 19:52 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/03-h100-desk-hallway.png" alt="Sam 的 H100 办公桌与走廊硬件示意图：计算核心峰值 989 TFLOP/s，HBM 80 GB 书架存放 16 GB 权重与 17 GB KV Cache，显存带宽 3.35 TB/s，算术强度低于约 295 FLOPs/byte 即落入显存带宽受限区" caption="为什么大 KV Cache 不只是占显存，还会把生成速度拖慢一半：Decode 阶段算术强度远低于 H100 的 295 FLOPs/byte 拐点，绝大部分时间都在等 HBM 搬运数据。" />
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/04-three-budgets-overview.png" alt="大模型三笔预算总览图：左侧是堆叠 N 层的 Attention 加 MLP 模块，右侧列出绝大多数架构替换试图压缩的三项成本，包括 16 GB 权重显存、单 token 计算加注意力计算，以及 128K 下 17 GB 的 KV Cache" caption="接下来整篇文章的十六次零件替换，几乎全是为了压低右边这三笔预算中的某一项，外加少数几项让超大模型训练不发散的稳定性改造。来源：Zachary Huang 原视频 21:28 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/04-three-budgets-overview.png" alt="大模型三笔预算总览图：左侧是堆叠 N 层的 Attention 加 MLP 模块，右侧列出绝大多数架构替换试图压缩的三项成本，包括 16 GB 权重显存、单 token 计算加注意力计算，以及 128K 下 17 GB 的 KV Cache" caption="接下来整篇文章的十六次零件替换，几乎全是为了压低右边这三笔预算中的某一项，外加少数几项让超大模型训练不发散的稳定性改造。" />
 
 <Callout type="note" title="工程校准：单卡 64 GB 纯算术上限与真实线上服务的差距">
-原视频在算「单张 H100 还能塞几条 128K 对话」时，直接用 `80 GB - 16 GB = 64 GB` 除以单条对话的 KV 大小（例如 GQA 下 `64 / 17.18 = 3` 路），并且以单用户 Decode 说明带宽受限。这非常适合建立一阶直觉，但真实线上服务还有两笔账要留余量：一是运行时激活值、CUDA Graph 与分页显存碎片会吃掉 10% 至 20% HBM；二是生产引擎会做连续批处理（Continuous Batching），把几十上百个请求的 Decode 打包共用一次权重搬运，批量够大时会重新推向算力受限。显存预算与 Roofline 分析可延展看站内 [GPU 推理部署学习指南](/blog/gpu推理部署学习指南-从显存计算到性能优化) 和 [vLLM KV Cache Block Manager 深度教程](/blog/vllm-kv-cache-block-manager-深度教程)。
+前面在算「单张 H100 还能塞几条 128K 对话」时，直接用 `80 GB - 16 GB = 64 GB` 除以单条对话的 KV 大小（例如 GQA 下 `64 / 17.18 = 3` 路），并且以单用户 Decode 说明带宽受限。这非常适合建立一阶直觉，但真实线上服务还有两笔账要留余量：一是运行时激活值、CUDA Graph 与分页显存碎片会吃掉 10% 至 20% HBM；二是生产引擎会做连续批处理（Continuous Batching），把几十上百个请求的 Decode 打包共用一次权重搬运，批量够大时会重新推向算力受限。显存预算与 Roofline 分析可延展看站内 [GPU 推理部署学习指南](/blog/gpu推理部署学习指南-从显存计算到性能优化) 和 [vLLM KV Cache Block Manager 深度教程](/blog/vllm-kv-cache-block-manager-深度教程)。
 </Callout>
 
 ### 先把老零件换稳：RoPE、NoPE、QK-Norm、RMSNorm 与 SwiGLU
@@ -92,7 +88,7 @@ I_{\text{ridge}} = \frac{989\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295\text{
 - **层归一化砍掉平移（[RMSNorm](https://arxiv.org/abs/1910.07467)）**：传统 LayerNorm 先减均值居中、再除标准差缩放，在每个 token、每一层都要跑一遍。RMSNorm 发现省掉居中平移、只做均方根缩放效果几乎一样，还更快，同时也正是 QK-Norm 内部用的那把尺子。
 - **MLP 加上内容可控的调光开关（[SwiGLU](https://arxiv.org/abs/2002.05202)）并砍掉 Bias**：GPT-2 的 GELU 对所有词套同一根固定曲线，SwiGLU 则把升维拆成两条并行投影，一条装内容，一条过 SiLU 曲线变成一整排「调光旋钮」，让当前 token 自己决定每个特征通道开多大。由于从两张矩阵变成三张，Llama 顺手把中间宽度按比例收窄，并把注意力和 MLP 里的偏置项（Bias）全关掉以减少冗余参数。为什么 SwiGLU 效果就是更好？发明人 Noam Shazeer 在论文里留下了一句流传至今的名言：「我们解释不清，姑且归功于上天垂怜（divine benevolence）。」
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/05-gpt2-vs-llama31-parts.png" alt="GPT-2 与 Sam 的 Llama 3.1 8B 模块逐件替换与 config.json 字段对照图：绝对位置表换成 RoPE，LayerNorm 换成 RMSNorm，GELU MLP 换成带调光门控的 SwiGLU，注意力和 MLP 的 Bias 全部关闭" caption="把 GPT-2 和 Llama 3.1 8B 的模块与 config.json 并排摊开：整体骨架纹丝不动，换掉的全是稳定性与外推能力零件。来源：Zachary Huang 原视频 31:46 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/05-gpt2-vs-llama31-parts.png" alt="GPT-2 与 Sam 的 Llama 3.1 8B 模块逐件替换与 config.json 字段对照图：绝对位置表换成 RoPE，LayerNorm 换成 RMSNorm，GELU MLP 换成带调光门控的 SwiGLU，注意力和 MLP 的 Bias 全部关闭" caption="把 GPT-2 和 Llama 3.1 8B 的模块与 config.json 并排摊开：整体骨架纹丝不动，换掉的全是稳定性与外推能力零件。" />
 
 ## 第二问：怎样不让注意力随上下文越跑越贵？
 
@@ -100,7 +96,7 @@ I_{\text{ridge}} = \frac{989\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295\text{
 
 要压低注意力的这两笔随上下文增长的成本，过去几年长出了八种主流设计，外加一层不改模型的底层加速基座。这八种设计分成两排。**第一排保留每一个历史 token，但想办法把单 token 存得更小（MHA -> MQA / GQA -> MLA）。第二排直接改变新 token 读取历史的方式（滑窗只看近处、线性与 DeltaNet 压成固定状态、稀疏注意力先粗筛再精读）。** 垫在最底下的 FlashAttention 不改模型结构，只优化 Softmax 注意力的计算方式，不改模型权重就能今天直接打开。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/06-attention-family-grid.png" alt="注意力家族全景一页图：第一排展示每 token 存得更少的 MHA、MQA、GQA、MLA，第二排展示改变读取方式的滑动窗口、线性注意力、Gated DeltaNet 和稀疏注意力，紫色条代表显存、青色条代表计算量，最底部是垫底加速的 FlashAttention" caption="注意力演进的全景地图：第一排压每 token 的存储体积，第二排压每次读取的范围或直接换成固定大小状态，底部的 FlashAttention 则是所有 Softmax 方案共同依赖的算子底座。来源：Zachary Huang 原视频 34:40 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/06-attention-family-grid.png" alt="注意力家族全景一页图：第一排展示每 token 存得更少的 MHA、MQA、GQA、MLA，第二排展示改变读取方式的滑动窗口、线性注意力、Gated DeltaNet 和稀疏注意力，紫色条代表显存、青色条代表计算量，最底部是垫底加速的 FlashAttention" caption="注意力演进的全景地图：第一排压每 token 的存储体积，第二排压每次读取的范围或直接换成固定大小状态，底部的 FlashAttention 则是所有 Softmax 方案共同依赖的算子底座。" />
 
 ### 先不动模型：FlashAttention 如何靠 SRAM 分块砍掉四次 HBM 往返
 
@@ -110,10 +106,10 @@ I_{\text{ridge}} = \frac{989\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295\text{
 
 2022 年的 [FlashAttention](https://arxiv.org/abs/2205.14135) 把这三个核函数融合成了一个 IO 感知（IO-aware）核函数：**打分表 $$S$$ 和 $$P$$ 永远不落回 HBM。** 关键在于把 Softmax 改写成分子除以分母的形式：每个位置的加权输出分子是 $$\sum_j e^{s_j} v_j$$，分母是 $$\sum_j e^{s_j}$$，两者都是沿 Key 维度的普通加法，天然可以按小块（tile）一路累加。每块 $$K, V$$ 搬进 SRAM 算完局部贡献、累加进运行中的分子和分母后立刻扔掉，等所有块扫完再统一做一次除法，只把最终输出 $$O$$ 写回 HBM 一次。输出数学上完全等价，HBM 读写量从 $$\Theta(Nd + N^2)$$ 骤降到 $$\Theta(N^2 d^2 M^{-1})$$，原论文在 GPT-2 上把注意力算子提速 **7.6 倍**。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/07-flashattention-vs-normal.png" alt="标准注意力与 FlashAttention 同频对比图：左侧标准注意力分三个核函数把 S 和 P 巨型打分表四次搬运过显存带宽，右侧 FlashAttention 在 SRAM 中按块在线累加分子分母，HBM 完全不存 S 和 P，底部给出 Dao et al. 2022 Theorem 2 复杂度公式" caption="FlashAttention 不改变任何模型参数与数学输出，只是把三步拆解融成一步、杜绝巨型打分表往返 HBM。来源：Zachary Huang 原视频 39:17 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/07-flashattention-vs-normal.png" alt="标准注意力与 FlashAttention 同频对比图：左侧标准注意力分三个核函数把 S 和 P 巨型打分表四次搬运过显存带宽，右侧 FlashAttention 在 SRAM 中按块在线累加分子分母，HBM 完全不存 S 和 P，底部给出 Dao et al. 2022 Theorem 2 复杂度公式" caption="FlashAttention 不改变任何模型参数与数学输出，只是把三步拆解融成一步、杜绝巨型打分表往返 HBM。" />
 
 <Callout type="warning" title="工程校准：在线 Softmax 不能省掉行最大值重缩放">
-为了直观解释分块累加，原视频把 FlashAttention 的 SRAM 更新简化写成直接累加 $$e^{s} v$$ 和 $$e^{s}$$。如果按这个简化公式直接写低精度核函数，FP16（上限约 65,504）在注意力分数超过约 11 时就会把 $$e^{s}$$ 算溢成 `Inf/NaN`，BF16（指数位与 FP32 相同，上限约 $$3.39 \times 10^{38}$$）在分数超过约 89 时同样会溢出。真实的 FlashAttention 在线 Softmax 必须额外维护一个当前块为止的**行最大值 $$m_i$$**：每当新块里出现更大的分数 $$m_{\text{new}} > m_{\text{old}}$$，就把之前累加好的分子与分母统一乘上修正因子 $$e^{m_{\text{old}} - m_{\text{new}}}$$ 再合并。正是这步重缩放保证了分块计算在低精度下依然数值稳定。
+为了直观解释分块累加，前面把 FlashAttention 的 SRAM 更新简化写成直接累加 $$e^{s} v$$ 和 $$e^{s}$$。如果按这个简化公式直接写低精度核函数，FP16（上限约 65,504）在注意力分数超过约 11 时就会把 $$e^{s}$$ 算溢成 `Inf/NaN`，BF16（指数位与 FP32 相同，上限约 $$3.39 \times 10^{38}$$）在分数超过约 89 时同样会溢出。真实的 FlashAttention 在线 Softmax 必须额外维护一个当前块为止的**行最大值 $$m_i$$**：每当新块里出现更大的分数 $$m_{\text{new}} > m_{\text{old}}$$，就把之前累加好的分子与分母统一乘上修正因子 $$e^{m_{\text{old}} - m_{\text{new}}}$$ 再合并。正是这步重缩放保证了分块计算在低精度下依然数值稳定。
 </Callout>
 
 FlashAttention 还留下了一个深远的行业连锁反应：**任何新发明的注意力架构，都必须配得上高度调优的融合算子。** 哪怕理论上省了显存和算力，只要没有对标 FlashAttention 级别的核函数，真实跑起来反而可能更慢。这也是为什么后面 MiniMax 做块稀疏注意力时，直接把核函数建在 FlashAttention 的骨架之上。
@@ -128,7 +124,7 @@ FlashAttention 没改变 KV Cache 大小，也没减少总乘法次数。要真�
 
 2023 年 Google 团队取了中间解：**分组查询注意力（[GQA](https://arxiv.org/abs/2305.13245)）**。32 个 Query 头分成 8 组，每组 4 个头共享 1 份 K 和 V。缓存缩小为 MHA 的四分之一，质量几乎不掉，速度接近 MQA。这就是为什么 Sam 的 Llama 3.1 8B 配置文件里写着 32 个 Q 头、8 个 KV 头，也是从 Llama 2 70B 到整个 Llama 3 家族（8B 至 405B）的默认标配。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/08-mha-gqa-mqa-compare.png" alt="MHA、GQA 与 MQA 三路并排对比图：同样是 32 份 Query，Key 分别保留 32 份、8 份和 1 份，在 Sam 的 80 GB H100 上分别容纳 0 路、3 路和 29 路 128K 完整对话，而三者的注意力计算量完全相等" caption="MHA、GQA 与 MQA 的直接取舍：KV 共享越激进，显存装得下的并发对话越多，但因为每个历史 token 仍要全部读取，三者的注意力计算量一分未省。来源：Zachary Huang 原视频 46:09 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/08-mha-gqa-mqa-compare.png" alt="MHA、GQA 与 MQA 三路并排对比图：同样是 32 份 Query，Key 分别保留 32 份、8 份和 1 份，在 Sam 的 80 GB H100 上分别容纳 0 路、3 路和 29 路 128K 完整对话，而三者的注意力计算量完全相等" caption="MHA、GQA 与 MQA 的直接取舍：KV 共享越激进，显存装得下的并发对话越多，但因为每个历史 token 仍要全部读取，三者的注意力计算量一分未省。" />
 
 ### 压缩单 token 存储（下）：MLA 潜变量与解耦 RoPE
 
@@ -142,7 +138,7 @@ FlashAttention 没改变 KV Cache 大小，也没减少总乘法次数。要真�
 
 这是一笔很划算的硬件交易。Decode 时因为直接扫 512 维压缩包（而非 128 维单头），MLA 做的注意力计算量大概是 Sam 原模型的 **4 倍**。可前面刚算过，Decode 阶段办公桌本来就在空等走廊送书，拿白白闲着的算力换取走廊里大幅减少的搬运字节数，纯赚。在 Sam 的 H100 上，MLA 可以塞进 **13 路** 128K 完整对话，而且 DeepSeek 报告其效果不仅没掉，甚至反超标准 MHA。671B 参数的 DeepSeek-V3（61 层，每层 `512 + 64 = 576` 个数），单 token KV 体积竟然比 8B 的 Llama 3.1 还要小。如今 `kv_lora_rank = 512` 已经普及到 Kimi K2/K3、GLM-5.3 和 Mistral Large 4 里。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/09-mla-kv-cache-rows.png" alt="MHA、GQA、MQA 与 MLA 四种机制的单 token KV 存储行对照图，嵌入 DeepSeek-V2 Figure 3 示意，并标出在 Sam 的 80 GB H100 上分别容纳 0 路、3 路、29 路和 13 路完整对话，同时 MLA 右侧青色计算条显著加长" caption="四种压低每 token 存储量的路线同框：MLA 用约 4 倍注意力计算换取接近 MQA 级别的显存压缩，且不牺牲多头表达质量。来源：Zachary Huang 原视频 51:04 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/09-mla-kv-cache-rows.png" alt="MHA、GQA、MQA 与 MLA 四种机制的单 token KV 存储行对照图，嵌入 DeepSeek-V2 Figure 3 示意，并标出在 Sam 的 80 GB H100 上分别容纳 0 路、3 路、29 路和 13 路完整对话，同时 MLA 右侧青色计算条显著加长" caption="四种压低每 token 存储量的路线同框：MLA 用约 4 倍注意力计算换取接近 MQA 级别的显存压缩，且不牺牲多头表达质量。" />
 
 ### 改变读取范围（一）：滑动窗口、分块局部与注意力汇聚槽
 
@@ -152,7 +148,7 @@ FlashAttention 没改变 KV Cache 大小，也没减少总乘法次数。要真�
 
 因此工业界的标准配方是**混合层（Hybrid Layers）**：大多数层用滑窗，隔几层穿插一层看全篇的全局注意力层，保证第一页永远一步可达。Gemma 3 和 Gemma 4 采用 **5 层滑窗（1,024）配 1 层全局**，阶跃星辰 Step 5 Preview 用 **3:1（窗口 512）**，OpenAI 的 `gpt-oss-120b` 是 **1:1（窗口 128）**。Meta 的 Llama 4 则把滑动窗口换成了不重叠的固定分块（每 4 层里有 3 层只在各自 8,192 块内做带 RoPE 的注意力，第 4 层做不带位置编码的全局 NoPE 注意力）。在 Sam 的 32 层模型上改成 3:1 滑窗后，24 层滑窗的 KV 被封顶在 1,024 token，整模型缓存几乎全由 8 层全局层决定，单卡并发跳到 **14 路**，而且**注意力计算量第一次真正降了下来**。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/10-swa-chunked-masks.png" alt="滑动窗口与分块局部注意力配置与掩码对照图：上方列出 Gemma 3/4、Step 5 Preview、gpt-oss-120b 和 Llama 4 Maverick 的层配比与 config 字段，下方并排对比全注意力三角、滑动窗口带状和 Llama 4 阶梯分块三种掩码形状" caption="全注意力、滑动窗口和 Llama 4 固定分块的注意力掩码差异，以及 2025 至 2026 年主流模型的滑窗与全局配比。来源：Zachary Huang 原视频 56:17 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/10-swa-chunked-masks.png" alt="滑动窗口与分块局部注意力配置与掩码对照图：上方列出 Gemma 3/4、Step 5 Preview、gpt-oss-120b 和 Llama 4 Maverick 的层配比与 config 字段，下方并排对比全注意力三角、滑动窗口带状和 Llama 4 阶梯分块三种掩码形状" caption="全注意力、滑动窗口和 Llama 4 固定分块的注意力掩码差异，以及 2025 至 2026 年主流模型的滑窗与全局配比。" />
 
 但滑窗在实战里有两个暗坑，第一个来自**长程 Agent 任务反噬**。Mistral 最初训练 Mistral Large 4 时，在 3/4 的层里用了 512 窗口并叠加跨层缓存共享，把 KV Cache 压小了 16 倍，预训练困惑度（Perplexity）看着一切正常。结果一进后训练，在需要修真实代码库的长程评测（如 SWE-bench）上成绩明显下滑，最后团队不得不给模型「动手术」，把滑窗层重新改回全注意力并配稀疏索引。
 
@@ -164,7 +160,7 @@ FlashAttention 没改变 KV Cache 大小，也没减少总乘法次数。要真�
 2. **可学习汇聚槽（Learned Sink）**：`gpt-oss-120b` 和小米 `MiMo-V2.6-Pro` 在每个头的 Softmax 里额外塞进一个不属于任何 token 的虚拟空位，好比会议桌边放一把永远不滑走的空椅子，多余权重全倒进空椅子里。
 3. **门控注意力（[Gated Attention](https://arxiv.org/abs/2505.06708)，Qwen 团队，NeurIPS 2025 Best Paper）**：在每个注意力头的输出拼接前装一个由当前 token 控制的门控旋钮。这个头没什么可补充时，直接把自己的输出音量拧到接近零，根本不再需要汇聚槽。原论文报告句首 token 的注意力占比从 **46.7% 骤降到 4.8%**，Qwen3.5 和 Kimi K3 都实装了这道门控。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/11-attention-sinks-three-fixes.png" alt="解决 Attention Sink 的三种机制同场对比：StreamingLLM 永久保留开头 4 个 token，gpt-oss 在 Softmax 左侧增加可学习的空位汇聚槽，Qwen 门控注意力直接在每个头输出加音量旋钮将其调暗" caption="三种让注意力头安全「放空」的工程办法：保留开头 4 个 token、加一把虚拟空椅子，或者直接把头输出音量拧小。来源：Zachary Huang 原视频 1:00:54 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/11-attention-sinks-three-fixes.png" alt="解决 Attention Sink 的三种机制同场对比：StreamingLLM 永久保留开头 4 个 token，gpt-oss 在 Softmax 左侧增加可学习的空位汇聚槽，Qwen 门控注意力直接在每个头输出加音量旋钮将其调暗" caption="三种让注意力头安全「放空」的工程办法：保留开头 4 个 token、加一把虚拟空椅子，或者直接把头输出音量拧小。" />
 
 ### 改变读取范围（二）：线性注意力、Gated DeltaNet、KDA、Mamba 与混合架构
 
@@ -188,12 +184,12 @@ Q \left(K^{\top} V\right) = Q S
 
 把这五种记忆放在同一份 40 页合同上实测（第 30 页改了 Amy 的电话号码，第 40 页提问）：全注意力精确读出原行，朴素线性注意力返回一团糊值，GDN、KDA 和 Mamba 清晰得多，但在足够长的上下文里依然做不到百分百逐字无损。**这就是为什么没有一家主流实验室敢只用纯固定状态发旗舰模型。** 主流配方全部是 **3:1 或 4:1 混合架构**。Qwen3.5 / 3.8 用 3 层 GDN 配 1 层全注意力（详见站内 [Qwen3.8-Flash-Next 技术报告深读](/blog/qwen38-next-技术报告深读)）。Kimi K3 用 **69 层 KDA 配 24 层 Gated MLA**（约 3:1，详见站内 [Kimi K3 技术报告深读](/blog/kimi-k3-技术报告深读)）。NVIDIA Nemotron 3 Ultra 用 48 层 Mamba-2 配 12 层注意力（4:1）。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/12-five-memories-linear-gdn-kda-mamba.png" alt="五种记忆机制在 40 页合同上召回 Amy 最新电话号码的并排对比：全注意力精确读出但显存爆红，朴素线性注意力糊成一团，Gated DeltaNet 单旋钮改写、Kimi Delta Attention 逐行旋钮和 Mamba 选择性写入均更清晰且显存恒定" caption="五种记忆的核心分水岭在于后面四种都是固定大小状态，差别只在于「怎么忘」和「怎么改写」。也因为固定容量终究做不到无损检索，各家都保留了 1/4 左右的全局注意力层。来源：Zachary Huang 原视频 1:10:33 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/12-five-memories-linear-gdn-kda-mamba.png" alt="五种记忆机制在 40 页合同上召回 Amy 最新电话号码的并排对比：全注意力精确读出但显存爆红，朴素线性注意力糊成一团，Gated DeltaNet 单旋钮改写、Kimi Delta Attention 逐行旋钮和 Mamba 选择性写入均更清晰且显存恒定" caption="五种记忆的核心分水岭在于后面四种都是固定大小状态，差别只在于「怎么忘」和「怎么改写」。也因为固定容量终究做不到无损检索，各家都保留了 1/4 左右的全局注意力层。" />
 
 2025 至 2026 年，线性混合路线出现过一次明显回调。曾在 M1 里采用 7:1 线性混合的 MiniMax，到了 M2 把全部 62 层退回纯全注意力。其预训练负责人公开给出了三条硬原因：线性混合在**复杂多跳推理**上存在明显短板、对**数值精度**远比全注意力敏感，且**底层工具链与算子生态远不如全注意力成熟**。
 
 <Callout type="tip" title="工程延展：线性复杂度不等于自动跑满 GPU">
-视频侧重从单 token 显存与召回精度讲线性注意力的得失，还有一个 2026 年才彻底暴露的系统级硬骨头：GDN 在训练和长 Prompt Prefill 时，虽然每个 64-token 分块内部可以并行矩阵乘，但**块与块之间仍是串行状态递推**。在低批量或高张量并行（TP8）下，单卡只分到十几条串行链，H200 上近九成 SM 会直接闲置。如果强行切段做上下文并行（CP），传统做法光边界状态预处理就吃掉 50.8% 前向耗时。阿里与浙大团队如何用衰减截断、Auto CP 和 Dual CP 破局，以及实测中的收益边界，可以看站内刚发布的 [FlashQLA：线性注意力怎样把百万上下文跑并行](/blog/flashqla-线性注意力百万上下文并行)。
+前面侧重从单 token 显存与召回精度讲线性注意力的得失，还有一个 2026 年才彻底暴露的系统级硬骨头：GDN 在训练和长 Prompt Prefill 时，虽然每个 64-token 分块内部可以并行矩阵乘，但**块与块之间仍是串行状态递推**。在低批量或高张量并行（TP8）下，单卡只分到十几条串行链，H200 上近九成 SM 会直接闲置。如果强行切段做上下文并行（CP），传统做法光边界状态预处理就吃掉 50.8% 前向耗时。阿里与浙大团队如何用衰减截断、Auto CP 和 Dual CP 破局，以及实测中的收益边界，可以看站内刚发布的 [FlashQLA：线性注意力怎样把百万上下文跑并行](/blog/flashqla-线性注意力百万上下文并行)。
 </Callout>
 
 ### 改变读取范围（三）：稀疏注意力、序列压缩与百万上下文赛跑
@@ -208,13 +204,13 @@ Q \left(K^{\top} V\right) = Q S
 
 于是 2026 年 4 月的 **DeepSeek-V4（Pro 与 Flash）** 同时朝「存」和「读」两头开刀：全头先共用 1 份加宽 4 倍的 KV，然后把网络层一分为二。一半层跑 **CSA（Compressed Sparse Attention）**，把每 4 个相邻 token 通过可学习混合压成 1 条压缩记录，再用索引器只读最好的 1,024 条。另一半层跑 **HCA（Heavily Compressed Attention）**，把每 **128 个 token 狠压成 1 条**再全量通读，同时外挂一个 128 token 的精细滑动窗口保住近处原文不失真。到了 2026 年 9 月的 **DeepSeek-V4.1-Flash**，进一步叠加跨层 KV 复用与 FP4 量化，把单 token 全局 KV 从初代 V1 的 **389,120 字节**，经 V3.2 的 **48,068 字节**、V4-Flash 的 **3,514 字节**，一路压到了 **890 字节**，不到三年缩小了 **437 倍**（完整机制拆解见站内 [DeepSeek-V4.1-Flash 技术深度解析](/blog/deepseek-v41-flash-技术深度解析-把-kv-cache-压缩做到极致)）。各家路线至今没有统一结论。GLM 团队测试滑窗混合时观察到长上下文检索明显崩塌，因而坚定转向稀疏注意力。Qwen 在 25B 对照模型上证明了线性混合平均分高于全注意力，但在最新 Flash 版里同样在全局层补上了块压缩稀疏注意力（QSA）。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/13-sparse-compressed-readers.png" alt="五种稀疏与压缩读取方式并排对比：全注意力全存全读，DSA 全存挑散点读，MiniMax 块稀疏全存整块读，DeepSeek-V4 的 CSA 按 4 比 1 压缩后稀疏读，HCA 按 128 比 1 重度压缩后全读，只有最后两种真正缩小了存储量" caption="稀疏注意力只砍读取算力，不砍显存。直到 DeepSeek-V4 把序列维度压缩与稀疏检索叠在一起，存储和计算两条杠才同时降下来。来源：Zachary Huang 原视频 1:18:56 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/13-sparse-compressed-readers.png" alt="五种稀疏与压缩读取方式并排对比：全注意力全存全读，DSA 全存挑散点读，MiniMax 块稀疏全存整块读，DeepSeek-V4 的 CSA 按 4 比 1 压缩后稀疏读，HCA 按 128 比 1 重度压缩后全读，只有最后两种真正缩小了存储量" caption="稀疏注意力只砍读取算力，不砍显存。直到 DeepSeek-V4 把序列维度压缩与稀疏检索叠在一起，存储和计算两条杠才同时降下来。" />
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/14-deepseek-kv-437x.png" alt="DeepSeek 四代模型每 token 全局 KV Cache 演进柱状图：V1 389,120 字节、V3.2 48,068 字节、V4-Flash 3,514 字节、V4.1-Flash 890 字节，不到三年缩小 437 倍，右上角示意 V4.1-Flash 的跨层缓存复用" caption="不到三年把单 token 全局 KV 压缩 437 倍：从标准 MHA 到潜变量压缩 MLA，再到序列压缩 CSA/HCA 与跨层复用。来源：Zachary Huang 原视频 1:19:54 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/14-deepseek-kv-437x.png" alt="DeepSeek 四代模型每 token 全局 KV Cache 演进柱状图：V1 389,120 字节、V3.2 48,068 字节、V4-Flash 3,514 字节、V4.1-Flash 890 字节，不到三年缩小 437 倍，右上角示意 V4.1-Flash 的跨层缓存复用" caption="不到三年把单 token 全局 KV 压缩 437 倍：从标准 MHA 到潜变量压缩 MLA，再到序列压缩 CSA/HCA 与跨层复用。" />
 
 把这八种注意力放回 Sam 的单张 H100 上，向 **100 万 token（1,048,576）** 发起冲刺。MHA 最先爆显存，紧接着是全量保存缓存的 GQA 和纯稀疏 DSA。压缩单 token 的 MQA 与 MLA 可以跑进百万级，3:1 滑窗、线性与 GDN 混合层同样能跑进百万级，但后三者离不了那四分之一的全注意力层来保精确召回。像 DeepSeek-V4-Flash 这样把多种替换叠在一起的 2026 方案，百万上下文下的 KV 条几乎贴着地板走。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/15-all-eight-1m-race.png" alt="八种注意力在 Sam 的单张 80 GB H100 上冲向 1,048,576 token 百万上下文的赛跑结果：MHA、GQA 和纯稀疏注意力显存溢出，MQA、MLA、滑窗混合、线性混合与 Gated DeltaNet 混合坚持到百万级，底部 DeepSeek-V4-Flash 仅占极窄一条紫条" caption="八种注意力同场冲刺百万上下文的最终成绩单：所有改模型的方案都在用某种代价，交换显存或算力的下降。来源：Zachary Huang 原视频 1:21:56 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/15-all-eight-1m-race.png" alt="八种注意力在 Sam 的单张 80 GB H100 上冲向 1,048,576 token 百万上下文的赛跑结果：MHA、GQA 和纯稀疏注意力显存溢出，MQA、MLA、滑窗混合、线性混合与 Gated DeltaNet 混合坚持到百万级，底部 DeepSeek-V4-Flash 仅占极窄一条紫条" caption="八种注意力同场冲刺百万上下文的最终成绩单：所有改模型的方案都在用某种代价，交换显存或算力的下降。" />
 
 方便手机端速查，下面把八种注意力（外加两类 2026 组合方案）的真实取舍收在一张表里：
 
@@ -262,11 +258,11 @@ Q \left(K^{\top} V\right) = Q S
 
 [DeepSeek-V3](https://arxiv.org/abs/2412.19437) 给出的 **无辅助损失负载均衡**（Auxiliary-Loss-Free Balancing）简单到令人拍案：给每个专家挂一个微小的路由偏置（Routing Bias），**只在分诊挑 Top-k 时加到分数上，绝不参与最终加权输出**。谁忙不过来就把偏置往下轻推一点，谁闲着就往上轻推一点，既把负载调平，又不污染主干梯度。这套极简机制如今成了 DeepSeek 和 Kimi 的默认方案，GLM、MiniMax 与 StepFun 也都采用了相同做法。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/16-moe-load-balance.png" alt="MoE 负载均衡两种方案对照图：左侧辅助损失把专家拉平的同时拉扯主干梯度导致 next-token loss 略微变差，右侧 DeepSeek-V3 路由偏置只微调分诊门槛而不碰权重与输出门控，主干预测损失稳稳不受干扰" caption="DeepSeek-V3 用极简的路由偏置取代重型辅助损失：只调分诊门槛、不改输出权重，负载更平的同时模型效果更好。来源：Zachary Huang 原视频 1:33:50 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/16-moe-load-balance.png" alt="MoE 负载均衡两种方案对照图：左侧辅助损失把专家拉平的同时拉扯主干梯度导致 next-token loss 略微变差，右侧 DeepSeek-V3 路由偏置只微调分诊门槛而不碰权重与输出门控，主干预测损失稳稳不受干扰" caption="DeepSeek-V3 用极简的路由偏置取代重型辅助损失：只调分诊门槛、不改输出权重，负载更平的同时模型效果更好。" />
 
 即便用上了细粒度 MoE，每个 token 依然要付一模一样的算力：一个硬核专业术语和一个普通逗号，都得跑完 8 个专家。美团的 [LongCat-Flash](https://arxiv.org/abs/2509.01322) 与 LongCat-2.5 干脆往前再走一步：**零专家（Zero Experts）**。在 LongCat-2.5 的 768 个真实专家旁边，摆着 128 扇直接把 token 原样送出门的「空门」。简单逗号被分诊到空门，不花任何算力也不占任何权重显存；难词则走满真实专家。在 560B 参数的 LongCat-Flash 里，不同 token 的实际激活参数在 **18.6B 到 31.3B 之间动态浮动**（均值约 27B），把「按需付费」落到了每一个词上。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/17-mlp-moe-family.png" alt="MLP 与 MoE 家族五代演进对比图：从 GPT-2 稠密 MLP、Llama 3.1 SwiGLU 到 Mixtral 8 选 2、DeepSeek-V3 的 256 小专家加 1 共享专家，再到 LongCat-2.5 零专家，下方蓝色显存方块暴涨而绿色单 token 计算方块几乎保持不变" caption="MLP 家族的五步演进：下方代表权重显存的蓝色方块一路暴增，而代表单 token 计算量的绿色方块几乎稳在原地，许多 2026 模型每步只动用总权重的 1/20 到 1/30。来源：Zachary Huang 原视频 1:36:26 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/17-mlp-moe-family.png" alt="MLP 与 MoE 家族五代演进对比图：从 GPT-2 稠密 MLP、Llama 3.1 SwiGLU 到 Mixtral 8 选 2、DeepSeek-V3 的 256 小专家加 1 共享专家，再到 LongCat-2.5 零专家，下方蓝色显存方块暴涨而绿色单 token 计算方块几乎保持不变" caption="MLP 家族的五步演进：下方代表权重显存的蓝色方块一路暴增，而代表单 token 计算量的绿色方块几乎稳在原地，许多 2026 模型每步只动用总权重的 1/20 到 1/30。" />
 
 ## 第四问：2026 前沿模型开始改动 GPT-2 最后三个部位了吗？
 
@@ -281,7 +277,7 @@ Q \left(K^{\top} V\right) = Q S
 - **DeepSeek 的 [mHC（Manifold-Constrained Hyper-Connections）](https://arxiv.org/abs/2512.24880)**：直接把单车道拓宽成**四车道**。每层计算前先学一组混合权重从四车道读出输入，算完再按不同比例写回四车道，层与层之间过一个 4×4 汇流路口交换信息。最初不加约束的超连接（Hyper-Connections）在这个 4×4 路口栽了大跟头：只要每层稍微放大一点，叠几十层就会指数爆炸，DeepSeek 在 27B 模型测试里测到信号暴涨约 **3,000 倍**导致训练崩盘。mHC 只加了一条严格的几何约束，把 4×4 混合矩阵投影成**双随机矩阵（Doubly Stochastic，每行每列非负且和为 1）**，只能洗牌和加权平均，绝不放大信号。仅多花约 7% 训练时间，信号幅值稳稳贴在 1 附近，DeepSeek-V4 全层实装四车道（Qwen3.8-Flash-Next 也采用了类似的 4 路残差分支读写设计）。
 - **Kimi 的 [Attention Residuals（AttnRes）](https://arxiv.org/abs/2603.15031)**：直接把序列上的 Softmax 注意力「横过来」用在网络深度上。每一层自带一个可学习的查询向量，去给前面所有层的输出打分、走 Softmax 算出总和为 100% 的权重，按需召回早期特征。为了省显存和算力，Kimi K3 把相邻层聚成块做 **Block AttnRes**，实测效果匹敌多花 **1.25 倍算力**训练的普通残差模型，而推理延迟只增加不到 **2%**。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/18-residual-streams-mhc-attnres.png" alt="三种残差流设计并排对比：左侧普通单车道每层按 ×1 死板叠加，中间 DeepSeek mHC 拓宽为四车道并通过双随机矩阵把增益锁在约 1，右侧 Kimi Attention Residuals 让第 6 层通过 Softmax 注意力直接拉取第 2 层的输出" caption="七年来第一次大规模改写残差连接：mHC 用严格受限的四车道避免信息拥挤，AttnRes 让深层直接跨层点名召回浅层输出。来源：Zachary Huang 原视频 1:41:52 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/18-residual-streams-mhc-attnres.png" alt="三种残差流设计并排对比：左侧普通单车道每层按 ×1 死板叠加，中间 DeepSeek mHC 拓宽为四车道并通过双随机矩阵把增益锁在约 1，右侧 Kimi Attention Residuals 让第 6 层通过 Softmax 注意力直接拉取第 2 层的输出" caption="七年来第一次大规模改写残差连接：mHC 用严格受限的四车道避免信息拥挤，AttnRes 让深层直接跨层点名召回浅层输出。" />
 
 ### 改写入口查表：DeepSeek Engram 把短语知识搬到主机内存
 
@@ -291,7 +287,7 @@ DeepSeek 在 **[Engram](https://arxiv.org/abs/2601.07372)** 里造了一本巨�
 
 原论文测试显示，等参数量、等算力下，27B 带 Engram 的模型胜过纯 MoE。硬件部署上的收益更直接。**MoE 让计算变成条件触发，Engram 则让记忆也变成条件触发。** 因为每次只按地址读区区几行，几乎不需要 GPU 算力，这张几千亿参数的短语大表可以直接放进便宜得多的 **服务器普通主机内存**（Host RAM）里。DeepSeek-V4.1-Flash 就在主机内存外挂了 **196B 参数的 Engram 查表**（Qwen3.8-Flash-Next 也配套了 51B 主机内存 N-gram 表）。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/19-engram-phrase-lookup.png" alt="无 Engram 与有 Engram 对照图：左侧处理 Wales 需要从第 1 层一路拼到第 6 层才识别出戴安娜王妃，右侧通过最右边的短语表哈希查表在第 1 层直接注入完整实体含义，第 2 至第 6 层全部释放给其他推理工作" caption="Engram 把固定短语的静态拼装卸载成 O(1) 哈希查表，把昂贵的浅层神经网络算力释放出来做真正的上下文推理。来源：Zachary Huang 原视频 1:43:31 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/19-engram-phrase-lookup.png" alt="无 Engram 与有 Engram 对照图：左侧处理 Wales 需要从第 1 层一路拼到第 6 层才识别出戴安娜王妃，右侧通过最右边的短语表哈希查表在第 1 层直接注入完整实体含义，第 2 至第 6 层全部释放给其他推理工作" caption="Engram 把固定短语的静态拼装卸载成 O(1) 哈希查表，把昂贵的浅层神经网络算力释放出来做真正的上下文推理。" />
 
 ### 改写逐字输出：多 token 预测（MTP）与 DiffusionGemma 并行画布
 
@@ -301,15 +297,15 @@ DeepSeek 在 **[Engram](https://arxiv.org/abs/2601.07372)** 里造了一本巨�
 
 第二条路走得更彻底，干脆换掉「从左到右逐字写」的生成范式：Google 的 **DiffusionGemma**（基于 26B-A4B 架构的离散扩散语言模型）。它不动 Transformer 块本身，而是一次铺开一张 **256 个占位符的画布**，每一步前向同时预测整张画布上所有位置，采样器把模型最笃定（熵最低）的一批词锁定下来，其余位置重新加噪打回占位符，最多经过 48 步并行填满整张画布，再把成品写入 KV Cache 开启下一张画布。Google 报告每次前向平均产出 **15 到 20 个 token**，单用户在单张 H100 上跑出超过 **1,100 token/s** 的生成速度。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/20-diffusion-gemma-canvas.png" alt="DiffusionGemma 256-token 并行去噪画布与逐字生成赛跑图：经过 11 次前向传递，传统逐字生成吐出 11 个 token，DiffusionGemma 已并行锁定 188 个 token，左侧引用报告卡片显示单次前向 15 到 20 token、单张 H100 突破 1100 token/s" caption="打破七年逐字生成定律：DiffusionGemma 用 256 格并行去噪画布把闲置算力换成吞吐，11 次前向就写出了 188 个 token。来源：Zachary Huang 原视频 1:46:47 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/20-diffusion-gemma-canvas.png" alt="DiffusionGemma 256-token 并行去噪画布与逐字生成赛跑图：经过 11 次前向传递，传统逐字生成吐出 11 个 token，DiffusionGemma 已并行锁定 188 个 token，左侧引用报告卡片显示单次前向 15 到 20 token、单张 H100 突破 1100 token/s" caption="打破七年逐字生成定律：DiffusionGemma 用 256 格并行去噪画布把闲置算力换成吞吐，11 次前向就写出了 188 个 token。" />
 
 ## 终章：十二个前沿模型逐件对照，以及 Sam 最终撞上的新墙
 
 回到 Sam 的选型问题，下一步该把聊天机器人迁到哪款 2026 开源模型上？把 10 款 2025 至 2026 年最具代表性的开源前沿模型，和 2019 年的 GPT-2、Sam 手里的 Llama 3.1 8B 排成一块总展板，这七年的演进节奏很清楚。**先是头共享（GQA），接着是 MoE 专家，然后是潜变量（MLA），再往后是线性混合与稀疏注意力，最新一波则落到了残差流、主机查表与并行输出。** 各家方案看似分化，实际正在向同一套组合靠拢，也就是**几乎全员 MoE、压缩或局部混合 KV Cache，外加多种注意力混搭。**
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/21-frontier-12-models-grid.png" alt="十二个开源模型逐件替换总览卡片墙：从 2019 年 GPT-2、Llama 3.1 8B 到 2026 年的 DeepSeek-V4 Pro、Kimi K3、Qwen3.8、MiniMax-M3、GLM-5.3、Mistral Large 4、Gemma 4 31B，呈现同一块 GPT-2 积木如何通过不同零件组合演进为现代前沿模型" caption="十二个模型的最终全景图：把每一张卡片剥开，没有一家另起炉灶，全部是 GPT-2 模块上的定点零件替换。来源：Zachary Huang 原视频 1:48:56 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/21-frontier-12-models-grid.png" alt="十二个开源模型逐件替换总览卡片墙：从 2019 年 GPT-2、Llama 3.1 8B 到 2026 年的 DeepSeek-V4 Pro、Kimi K3、Qwen3.8、MiniMax-M3、GLM-5.3、Mistral Large 4、Gemma 4 31B，呈现同一块 GPT-2 积木如何通过不同零件组合演进为现代前沿模型" caption="十二个模型的最终全景图：把每一张卡片剥开，没有一家另起炉灶，全部是 GPT-2 模块上的定点零件替换。" />
 
-原图里 12 张模型卡片在手机端字体偏小，下面整理成一张可直接横扫的对照表（参数规模与细节以各模型原报告与视频所述为准；未公布层数的字段如实留空）：
+原图里 12 张模型卡片在手机端字体偏小，下面整理成一张可直接横扫的对照表（参数规模与细节以各模型技术报告与公开资料为准；未公布层数的字段如实留空）：
 
 <div className="overflow-x-auto [&_table]:min-w-[720px]">
 
@@ -325,16 +321,16 @@ DeepSeek 在 **[Engram](https://arxiv.org/abs/2601.07372)** 里造了一本巨�
 | **MiniMax-M3** | 2026.06 | 60 | 428B（MoE） | **块稀疏 MSA**（128 块选 16 块）+ GQA（从线性混合回退后的新解） | 细粒度 MoE + 共享专家 + 路由偏置 |
 | **Kimi K3** | 2026.06 | 93 | 2.78T / 104.2B | 69 层 KDA + 24 层门控 MLA（NoPE） | 896 选 16 专家（Stable LatentMoE）+ **Block AttnRes 层间注意力** |
 | **Qwen3.8** | 2026.08 | 92 | 多尺寸 MoE | 3:1 Gated DeltaNet + 全注意力（保留 RoPE，Flash 版加 QSA） | 细粒度 MoE + 共享专家（Flash-Next 另含 4 路残差与 51B N-gram） |
-| **GLM-5.3** | 2026.08 | 未在片中标出 | MoE | MLA（潜变量 512）+ DSA 稀疏索引（`index_topk = 2048`） | 细粒度 MoE + 共享专家 + 路由偏置 |
+| **GLM-5.3** | 2026.08 | 未公开 | MoE | MLA（潜变量 512）+ DSA 稀疏索引（`index_topk = 2048`） | 细粒度 MoE + 共享专家 + 路由偏置 |
 | **Mistral Large 4** | 2026.09 | 72 | ~1T / ~52B | 早期 3:1 SWA + 跨层共享损 Agent，手术改回 MLA + DSA + 1/4 NoPE | 细粒度 MoE + 共享专家 |
 
 </div>
 
-把 **DeepSeek-V4-Flash**（单 token 全局 KV 约 3.5 KB）装回 Sam 的聊天机器人里看最终效果。一条 128K 完整对话的 KV Cache 从原先的 **17 GB 降到不足 0.5 GB**。困扰全片近两个小时的 KV Cache 危机，终于彻底化解。
+把 **DeepSeek-V4-Flash**（单 token 全局 KV 约 3.5 KB）装回 Sam 的聊天机器人里看最终效果。一条 128K 完整对话的 KV Cache 从原先的 **17 GB 降到不足 0.5 GB**。一路追下来的 KV Cache 危机，终于彻底化解。
 
 但 MoE 的显存约束立刻显现出来。**DeepSeek-V4-Flash 虽然每步只激活 13B 参数，总参数量依然有 284B**（哪怕专家用 FP4、其余用 FP8 量化，也塞不下 1 张 80 GB 显卡）。对 Sam 和 Amy 来说，这并没有消灭硬件成本，只是把最紧的瓶颈从 KV Cache 挪到了多卡权重显存。接下来要买的是多卡服务器，不再是更大的缓存。
 
-<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/22-sam-payoff-catch.png" alt="Sam 的最终结局与反转图：DeepSeek-V4-Flash 把 128K 对话 KV Cache 从 17 GB 压到不足 0.5 GB 彻底解决缓存墙，但 284B 总参数（13B 激活、专家 FP4 其余 FP8）依然需要超过一张 GPU 才能驻留显存" caption="架构优化很少真正消灭硬件成本，更多时候是把最紧的瓶颈挪到更容易规模化扩容的位置。KV Cache 解决之后，下一道墙变成了多卡权重显存。来源：Zachary Huang 原视频 1:50:02 截帧。" />
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/22-sam-payoff-catch.png" alt="Sam 的最终结局与反转图：DeepSeek-V4-Flash 把 128K 对话 KV Cache 从 17 GB 压到不足 0.5 GB 彻底解决缓存墙，但 284B 总参数（13B 激活、专家 FP4 其余 FP8）依然需要超过一张 GPU 才能驻留显存" caption="架构优化很少真正消灭硬件成本，更多时候是把最紧的瓶颈挪到更容易规模化扩容的位置。KV Cache 解决之后，下一道墙变成了多卡权重显存。" />
 
 现在回头再看文章开头那满屏吓人的 `config.json` 字段列表，每一项都有了清晰坐标：
 
