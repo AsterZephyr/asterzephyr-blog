@@ -1,0 +1,354 @@
+---
+title: "How LLM Architectures Evolved: From GPT-2 to 2026 Open Models"
+date: 2026-12-12
+tags:
+  - AI 与机器学习
+category: "技术分享"
+summary: "Following Zachary Huang's two-hour architecture walkthrough, we track weight memory, compute per token, and KV cache on a single 80GB H100 from GPT-2 (2019) to 2026 open models like DeepSeek-V4 and Kimi K3, adding engineering calibration on online softmax stability, continuous batching, and linear-attention parallelization boundaries."
+draft: false
+sourceFile: "modern-llm-architectures-gpt2-to-2026.mdx"
+sourceHash: "849c48560bda05067d8b222efb369adbf6261da9a91e7b4deb3185e133a288fc"
+---
+
+import Callout from '../../components/blog/Callout.astro'
+import Figure from '../../components/blog/Figure.astro'
+
+> Primary video: *Give Me 2 Hours, I'll Make LLM Architectures Click Forever*, Zachary Huang (`@ZacharyLLM`, Member of Technical Staff at Microsoft AI), published November 29, 2026, runtime `1:50:58`, 13 chapters.<br />
+> [YouTube Original](https://www.youtube.com/watch?v=CRHeytFA65g) · [No-SFX Edition](https://youtu.be/tma0szmtBtI)<br />
+> This post follows the video's exact four-question, thirteen-chapter spine and reuses settled 1080p vector animation stills directly from the lecture (each cited with its timestamp), while cross-checking key numbers against primary papers and our existing deep dives, fixing ASR transcription errors, and adding practical engineering boundaries where the lecture simplifies for pedagogy.
+
+Every few months, open-weight labs drop another wave of models: DeepSeek, Kimi, Qwen, GLM, MiniMax, Gemma, Mistral, LongCat. Open their `config.json` files and you hit a wall of opaque knobs: `num_key_value_heads`, `kv_lora_rank`, `sliding_window`, `linear_attention_layers`, `index_topk`, `896 experts`.
+
+Feeling overwhelmed is completely normal. Each lab explains its model in its own vocabulary, and each paper stacks on a dozen earlier papers. Step back, though, and the whole landscape turns remarkably clean: **almost every 2026 frontier open LLM is still GPT-2's 2019 building block.** Attention followed by a multi-layer perceptron (MLP), repeated along one residual stream. Seven years of architecture papers are mostly labs swapping out one or two parts of that block to spend less on one of three hardware budgets: weight memory, compute per token, or long-context KV cache.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/01-open-models-overview.png" alt="Overview grid of 16 representative architectures selected from 45 open models released since July 2024, running from the 2019 GPT-2 baseline through DeepSeek-V4.1-Flash, Kimi K3, Qwen3.8, MiniMax-M3, LongCat-2.5, and DiffusionGemma in late 2026" caption="Sixteen representative architectures out of 45 open models released since July 2024. Despite wildly different names, all of them start from the same GPT-2 block with targeted swaps. Source: Zachary Huang, video still at 00:16." />
+
+Those swaps pay off dramatically. Kimi K3 carries 2.78 trillion total parameters (spoken as roughly 2.8T in the video), yet each token activates only 104.2 billion (about 104B). DeepSeek-V4 handles a one-million-token context with a tenth of the KV cache of V3.2, and V4.1-Flash pushes global KV storage down to 890 bytes per token.
+
+This guide walks through the video's four core questions to tie all sixteen swaps into one unified mental model:
+
+1. What sits inside the GPT block, and what three hardware budgets does it pay?
+2. How do we stop attention from growing more expensive with every token?
+3. How do we scale a model's capacity without paying for all of it on every token?
+4. Have 2026 frontier models started changing GPT-2's last three untouched components?
+
+## Question 1: What Is Inside the GPT Block, and What Three Budgets Does It Pay?
+
+Throughout the walkthrough, we anchor every number to one running setup: an engineer named Sam runs a chatbot on a **single 80 GB NVIDIA H100**, serving Meta's 2024 open model Llama 3.1 8B, while Amy pays the GPU bills. Sam's users keep pasting longer and longer inputs: entire legal contracts and full repositories.
+
+### One Seven-Year-Old Building Block: Attention, MLP, and the Residual Stream
+
+To unpack Sam's Llama 3.1 8B, start with 2019's GPT-2 (124M parameters, 12 layers, width 768, vocabulary 50,257, max context 1,024) on one plain sentence: `The cat sat on the mat because it was tired.` (11 tokens including the final period).
+
+Each token first looks up a 768-number vector (its embedding) representing what that word means. At the entrance of the model, GPT-2 adds a second vector, a learned position embedding, marking where the token sits. Now inspect token #8, `it`. On its own, `it` carries no clue whether it refers to `cat` or `mat`. If every token simply compared raw embeddings against other tokens, every token's closest match would be itself.
+
+**Part one is Attention, a group meeting where every token listens to earlier tokens.** Three learned projection matrices turn each token into three new vectors: a Query (what I am looking for, such as `it` asking which earlier noun it refers to), a Key (the label a token advertises, such as `cat` signaling noun and animal while `mat` signals noun and object), and a Value (what content a token hands over if selected).
+
+Stack the 11 tokens into a table $$X$$, multiply by $$W_Q, W_K, W_V$$ to form $$Q, K, V$$, and compute $$Q K^{\top}$$ to get an 11x11 table of pairwise scores. Because GPT-2 generates text left to right, it applies a **causal mask**: every token can only attend to itself and earlier tokens, blocking all future positions (for why modern LLMs converged on this decoder-only setup, see [Why Modern LLMs Are Decoder-Only Architectures](/blog/为什么现在的llm都是decoder-only的架构)). Softmax then runs across each row, exponentiating scores so strong matches dominate and normalizing the row to sum to 100%, before taking a weighted mix of $$V$$. This is not a cartoon: in one actual GPT-2 head on this exact sentence, **84%** of `it`'s attention lands directly on `cat`.
+
+A single score table only lets each token track one relationship at a time, whereas `it` simultaneously needs coreference, the immediately preceding word, and sentence boundaries. Multi-Head Attention (MHA, [Vaswani et al., 2017](https://arxiv.org/abs/1706.03762)) slices the 768 dimensions into 12 parallel 64-dim heads without enlarging the weight matrices, runs 12 small score tables in parallel, concatenates their outputs, and mixes them with an output projection. Nobody assigns head roles by hand; training discovers them. On this sentence, one head links `it` to `cat`, another always tracks the immediately preceding token (`because`), and a third parks most of its attention weight on the very first token (`The`), a quirk that will cause real trouble later.
+
+**Part two is the MLP (Multi-Layer Perceptron), private focus time after the meeting.** Attention only blends information tokens already carry; the MLP has zero cross-token wires. Every token walks alone into the same two-matrix room: the first matrix widens 768 numbers to 3,072, a fixed GELU curve bends them (passing large positives, pushing negatives near zero), and the second shrinks them back to 768. Those two wide matrices hold the bulk of the model's weights: twice as many as attention in GPT-2, and **70%** of the entire parameter count in Sam's Llama 3.1 8B.
+
+**Part three is the Residual Stream, governed by four words: edit, do not rewrite.** If every layer overwrote a token's vector from scratch, the original signal would fade across layers and deep networks would fail to train. ResNet (2015) solved this with $$x + f(x)$$: each sub-layer computes an additive edit and adds it onto the main highway. Even if an edit is zero, the incoming representation passes through intact. Add a LayerNorm before each sub-layer to keep activation scales steady, stack 12 of these blocks, and you have GPT-2; stack 32 wider blocks (4,096 dim) and you have Sam's Llama 3.1 8B.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/02-gpt-block-three-parts.png" alt="Side-by-side diagram of the three core parts of a GPT block acting on 11 tokens: Attention wiring tokens to earlier tokens, MLP processing each token in its own room, and the Residual Stream adding edits without overwriting" caption="The three core components acting on one 11-token sentence: Attention moves information across tokens, the MLP computes on each token alone, and the residual stream preserves signal across depth. Source: Zachary Huang, video still at 13:11." />
+
+### Why Chatbots Keep a KV Cache, and the H100 Desk-vs-Hallway Bottleneck
+
+Now watch the model generate text on Sam's prompt: `Sam's GPU has 80 GB of`. After 12 blocks, the final token scores against the vocabulary and emits `memory`. To predict the word after `memory`, a naive loop would feed the whole prompt plus `memory` back through every block from scratch, like a video call where every new attendee forces everyone already in the room to re-introduce themselves.
+
+Instead, inference splits into two phases. **Prefill** sweeps the entire prompt through the layers once and saves every layer's Key and Value rows in memory as the **KV cache** (the minutes of the conversation so far). **Decode** then runs one token at a time: the new token `memory` computes only its own Q, K, and V, appends one row of K and V per layer to the cache, and scores its Q against every cached row. Nothing old is recomputed, but the cache grows linearly with every token.
+
+Put Sam's Llama 3.1 8B onto one 80 GB H100 in BF16 (2 bytes per parameter) and count the **three hardware budgets**:
+
+1. **Weight memory**: 8.03B parameters x 2 bytes ≈ **16 GB**, one-fifth of the H100 (70.2% inside the MLPs).
+2. **Compute per token**: every weight executes one multiply and one add (2 FLOPs per token, excluding embedding lookup). Attention adds a second term that grows with context length as the new Q scans all prior K and V rows. At 128K (131,072) tokens, attention compute alone exceeds **4x** the compute of all model weights combined.
+3. **KV cache memory**: Llama 3.1 8B has 32 layers, 8 KV heads per layer (shared across 32 Q heads in groups of 4), and 128 dims per head, storing $$32 \times 2 \times 8 \times 128 \times 2 = 131,072$$ bytes per token (128 KiB, or roughly 131 KB decimal). Multiply by 131,072 tokens and **a single conversation's KV cache consumes 17.18 GB (16 GiB), larger than the entire 8B model**.
+
+Worse yet, a bloated KV cache does not only eat capacity; it cuts generation speed in half. Picture Sam's H100 as an office. Its **compute cores are the desk**, churning through **989 TFLOP/s** in dense BF16. Its **80 GB HBM is the shelf down the hall** holding weights and KV cache. **Memory bandwidth is the hallway** connecting them at **3.35 TB/s**.
+
+Dividing peak compute by memory bandwidth gives the hardware's operational ridge point:
+
+```math
+I_{\text{ridge}} = \frac{989\text{ TFLOP/s}}{3.35\text{ TB/s}} \approx 295\text{ FLOPs/byte}
+```
+
+In the time one byte walks from the shelf to the desk, the desk could perform 295 floating-point operations. Yet single-token decode carries two bytes per weight down the hallway just to perform one multiply-add (2 FLOPs), an arithmetic intensity of roughly 1 FLOP/byte. **The fastest desk worker in the world spends 99% of the day waiting on the hallway.** That is the definition of **memory-bound**. On a short chat, generating one token streams 16 GB of weights (ceiling ~209 tok/s); at 128K context, streaming 16 GB of weights plus 17 GB of KV cache (33 GB) halves the ceiling to ~100 tok/s. Prefill flips the picture: thousands of prompt tokens share one hallway trip for the weights, keeping the compute cores busy.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/03-h100-desk-hallway.png" alt="Hardware bottleneck diagram of Sam's H100: compute cores (the desk) at 989 TFLOP/s, HBM 80 GB (the shelf) holding 16 GB weights and 17 GB KV cache, and 3.35 TB/s memory bandwidth (the hallway), showing memory-bound operation below roughly 295 FLOPs per byte" caption="Why a large KV cache slows decode as well as filling memory: single-token decode sits far below the H100's ~295 FLOPs/byte roofline, leaving compute cores idle waiting on HBM transfers. Source: Zachary Huang, video still at 19:52." />
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/04-three-budgets-overview.png" alt="Summary of the GPT block and its three budgets: 16 GB weight memory, compute per token plus context-growing attention compute, and 17 GB KV cache at 128K context, each marked with downward reduction arrows" caption="Almost every architectural swap in the rest of this guide lowers one of these three budgets, alongside a handful of smaller stability swaps that keep large models from blowing up in training. Source: Zachary Huang, video still at 21:28." />
+
+<Callout type="note" title="Engineering calibration: the gap between 64 GB arithmetic ceilings and production serving">
+To calculate how many 128K conversations fit on one H100, the video divides `80 GB - 16 GB = 64 GB` directly by per-conversation KV size (yielding `64 / 17.18 = 3` under GQA) and analyzes single-user decode. That yields crisp first-order intuition, while real serving adds two caveats: activations, CUDA graphs, and paged-memory fragmentation consume 10% to 20% of HBM headroom, and continuous batching amortizes weight reads across dozens of concurrent requests, pushing large-batch decode back toward compute-bound territory. For deeper memory and Roofline calculations, see [GPU Inference Deployment Guide](/blog/gpu推理部署学习指南-从显存计算到性能优化) and [vLLM KV Cache Block Manager Deep Dive](/blog/vllm-kv-cache-block-manager-深度教程).
+</Callout>
+
+### Better Parts First: RoPE, NoPE, QK-Norm, RMSNorm, and SwiGLU
+
+Before attacking the three major budgets, nearly every lab between GPT-2 and Llama 3 swapped out five smaller pieces. None of them dramatically shrink budgets; they exist so large models can **read far past 1,024 tokens and train stably at scale**.
+
+- **From lookup tables to rotary clocks ([RoPE](https://arxiv.org/abs/2104.09864))**: Raw attention is order-blind; "the cat sat on the mat" and "the mat sat on the cat" look like the same bag of words in a single step. GPT-2's learned 1,024-row position table hits a hard wall at token 1,025. RoPE moves position inside every attention layer, pairing Q and K coordinates into clock hands rotated by token position (fast hands separate neighbors, slow hands separate distant tokens). Dot products depend only on the relative angle gap $$n - m$$, with no fixed table size. Building on `rope_theta = 500000`, Llama 3.1 applies frequency-selective `rope_scaling` (`factor = 8.0`) to slow down its low-frequency hands by 8x and continues training on long text, stretching context from 8K to 128K tokens.
+- **Taking the clock off on select layers (NoPE)**: Because RoPE lives per layer, individual layers can omit positional encoding completely, relying on content matching plus implicit order leaked by the causal mask. Studies showed NoPE can generalize better to extreme lengths, so Llama 4, Mistral Large 4, and Kimi K3 strip RoPE from every fourth (global) layer. Yet NoPE is not free: Qwen tested NoPE in [Qwen3.8-Flash-Next](/blog/qwen38-next-技术报告深读), saw no pretraining gap, and then watched post-trained models fall into endless generation loops, so they kept RoPE.
+- **Equalizing Q and K volume (QK-Norm)**: During large-scale training, a few queries or keys can blow up in magnitude, letting one "loud" key hijack Softmax and destabilize training. QK-Norm normalizes queries and keys right before scoring so matches reflect meaning rather than magnitude.
+- **Dropping mean-centering ([RMSNorm](https://arxiv.org/abs/1910.07467))**: LayerNorm shifts every vector to zero mean before rescaling, paying that cost twice per block for every token. RMSNorm skips the shift and only rescales, matching quality with less overhead and doubling as the norm inside QK-Norm.
+- **Input-controlled dimmers ([SwiGLU](https://arxiv.org/abs/2002.05202)) and zero biases**: GPT-2's GELU bends every token with one fixed curve. SwiGLU projects into two wide branches: one carries content, while the other passes through SiLU to act as per-feature dimmers chosen by the token itself. Because SwiGLU uses three matrices instead of two, Llama narrows the hidden width to match parameter count and drops linear biases across attention and MLPs. Why does SwiGLU consistently outperform? Its inventor Noam Shazeer famously wrote that they attribute its success, as all else, to "divine benevolence."
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/05-gpt2-vs-llama31-parts.png" alt="Side-by-side comparison of GPT-2 (2019) and Sam's Llama 3.1 8B block and config.json fields: learned positions replaced by RoPE, LayerNorm by RMSNorm, GELU MLP by SwiGLU, and attention/MLP biases disabled" caption="GPT-2 next to Llama 3.1 8B with their config.json fields side by side: the overall block layout is untouched, and every small swap targets length extrapolation or training stability. Source: Zachary Huang, video still at 31:46." />
+
+## Question 2: How Do We Stop Attention From Costing More With Every Token?
+
+Back to Sam's predicament. After 16 GB of weights, 64 GB remain on his H100. At 17 GB per 128K conversation, **one H100 holds at most three full conversations, leaving the fourth user in a queue.** Amy does the math and refuses to buy one H100 for every three users. At 128K length, per-token attention FLOPs have also overtaken all weight FLOPs combined.
+
+To fight both context-growing costs, labs built eight distinct attention designs sitting on top of one shared kernel foundation. Put all eight on one page and the taxonomy clicks immediately: **the top row keeps every past token but stores less per token (MHA -> MQA / GQA -> MLA); the bottom row changes what each new token reads (sliding windows read nearby, linear and DeltaNet compress into a fixed state, sparse attention skims and reads only the best few).** Underneath them runs FlashAttention, which leaves the model architecture untouched and simply computes Softmax attention far faster so Sam can enable it today.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/06-attention-family-grid.png" alt="One-page map of the eight attention mechanisms: top row shrinks per-token storage (MHA, MQA, GQA, MLA); bottom row changes read scope or switches to fixed state (sliding window, linear attention, Gated DeltaNet, sparse attention), with violet memory bars, teal compute bars, and FlashAttention running across the bottom" caption="The full attention family on one page: the top row shrinks per-token KV storage, the bottom row limits read scope or replaces the cache with a fixed state, and FlashAttention accelerates Softmax underneath. Source: Zachary Huang, video still at 34:40." />
+
+### Without Touching Weights: How FlashAttention Cuts Four HBM Round-Trips
+
+Before Sam's chatbot writes its first token, prefill hits an immediate wall. GPU compute cores cannot operate directly on HBM; data must travel in tiles into tiny, blazing-fast on-chip **SRAM** (roughly an order of magnitude faster than HBM, but only fractions of a megabyte to tens of megabytes in size).
+
+Standard Softmax attention launches three separate GPU kernels: Kernel 1 computes the score table $$S = Q K^{\top}$$ and writes it to HBM; Kernel 2 reads $$S$$ back row by row to compute Softmax and writes probability table $$P$$ to HBM; Kernel 3 reads $$P$$ back to multiply by $$V$$. The giant $$N \times N$$ table crosses memory bandwidth **four times**. At 128K tokens and 32 heads in BF16, $$S$$ alone occupies **1.1 TB (1 TiB)** for a single layer, impossible on an 80 GB GPU.
+
+[FlashAttention](https://arxiv.org/abs/2205.14135) (2022) fuses all three kernels into one IO-aware kernel so **$$S$$ and $$P$$ never touch HBM**. Rewrite Softmax attention as a numerator over a denominator: weighted values $$\sum_j e^{s_j} v_j$$ divided by total weight $$\sum_j e^{s_j}$$. Because both are plain sums across keys, they split cleanly by tile. Each $$K, V$$ tile loads into SRAM, adds its partial contribution to running numerator and denominator accumulators, and is immediately discarded. Only after the last tile does the kernel divide once and write the final output $$O$$ to HBM. The result is mathematically exact, slashing HBM traffic from $$\Theta(Nd + N^2)$$ to $$\Theta(N^2 d^2 M^{-1})$$ and speeding up GPT-2 attention by **7.6x** in the original paper.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/07-flashattention-vs-normal.png" alt="Side-by-side comparison of normal attention versus FlashAttention on one clock: normal attention sends the full score and probability tables across HBM bandwidth four times across three kernels, while FlashAttention keeps running sums in SRAM and writes only O back to HBM, citing Dao et al. 2022 Theorem 2" caption="FlashAttention leaves weights and outputs identical while eliminating all HBM round-trips for the N-by-N score matrix. Source: Zachary Huang, video still at 39:17." />
+
+<Callout type="warning" title="Engineering calibration: online softmax requires running row-max rescaling">
+For intuition, the video simplifies FlashAttention's tile update to directly accumulating $$e^{s} v$$ and $$e^{s}$$. Implemented literally in low precision, FP16 (max ~65,504) overflows $$e^{s}$$ into `Inf/NaN` once scores pass roughly 11, while BF16 (which shares FP32's 8-bit exponent, max ~$$3.39 \times 10^{38}$$) overflows once scores pass roughly 89. Real online softmax tracks a third running state, the **running row maximum $$m_i$$**: whenever a new tile introduces a larger score $$m_{\text{new}} > m_{\text{old}}$$, previous numerator and denominator sums are rescaled by $$e^{m_{\text{old}} - m_{\text{new}}}$$ before merging. That rescaling step is what keeps tiled attention numerically stable in low precision.
+</Callout>
+
+FlashAttention also reshaped hardware-algorithm co-design across the industry: **every new attention mechanism now needs a hand-tuned fused kernel rivaling FlashAttention.** Without one, a method that cuts theoretical memory and FLOPs can still run slower in practice, which is why MiniMax built its later sparse attention kernel directly onto FlashAttention's skeleton.
+
+### Storing Less Per Token (Part 1): Sharing Keys and Values in MHA, GQA, and MQA
+
+FlashAttention saves zero KV cache memory and skips zero FLOPs. Shrinking those budgets requires changing the model. The first question is disarmingly simple: **does every query head truly need its own private keys and values?**
+
+Think of `cat`'s key as a product page for a pair of shoes on a shopping site, and four query heads as four shoppers checking price, size, color, and reviews. Standard MHA (like Llama 2 7B in 2023) keeps 32 separate product pages for 32 shoppers. On Sam's H100, a single 128K conversation needs 68.7 GB, fitting zero users.
+
+In 2019, Noam Shazeer tried the boldest extreme, **Multi-Query Attention ([MQA](https://arxiv.org/abs/1911.02150))**: keep 32 independent query heads, but give them just **1 shared** key and value head. Sam's KV cache shrinks 32x and capacity leaps from 0 to **29 conversations**. The downside is quality loss and shakier training from squeezing 32 distinct queries through one key-value pair.
+
+In 2023, Google split the difference with **Grouped-Query Attention ([GQA](https://arxiv.org/abs/2305.13245))**: divide 32 query heads into 8 groups of 4, each sharing one KV head. KV storage drops 4x while matching MHA quality at near-MQA speed. That is why Sam's Llama 3.1 8B config lists 32 query heads and 8 KV heads, and why Meta standardized on 8 KV heads across Llama 2 70B and the entire Llama 3 family (8B to 405B).
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/08-mha-gqa-mqa-compare.png" alt="Side-by-side comparison of MHA, GQA, and MQA with 32 query slices reading 32, 8, and 1 key slices respectively, fitting 0, 3, and 29 full 128K conversations on Sam's H100 while performing identical attention compute" caption="MHA, GQA, and MQA trade KV sharing against model capacity: concurrency jumps from 0 to 3 to 29 conversations on one H100, while attention compute stays untouched because every past token is still read. Source: Zachary Huang, video still at 46:09." />
+
+### Storing Less Per Token (Part 2): MLA's Latent Compression and Decoupled RoPE
+
+Three conversations still do not satisfy Amy, yet MQA hurts quality. In 2024's [DeepSeek-V2](https://arxiv.org/abs/2405.04434), DeepSeek reframed the problem: **what if every head still gets its own keys and values, but the cache stores them compressed?**
+
+**Multi-Head Latent Attention (MLA)** projects each token's hidden state down into a short latent vector (`kv_lora_rank` in `config.json`, set to **512** across DeepSeek models) and caches only that zip-like latent. Each head holds learned up-projection matrices capable of reconstructing its own keys and values.
+
+Unzipping 128K old tokens into 32 heads on every decode step would be disastrously expensive. MLA avoids unzipping altogether via **matrix absorption**: by matrix associativity, the key up-projection folds ahead of time into the query weights. Rather than expanding ten thousand pages of shorthand minutes back into full prose, you translate your single incoming question into shorthand once and score every compressed entry directly.
+
+RoPE creates one sharp snag: because RoPE rotates each cached key by its own position, position-dependent rotations sit right between the query and the latent up-projection, breaking absorption. DeepSeek's fix, **Decoupled RoPE**, separates meaning from position: the 512-dim latent carries position-free content, clipped beside one tiny 64-dim shared position key that wears the RoPE clock, matched by a small positional query per head.
+
+The resulting hardware trade is razor-smart. Scoring 512-dim latents directly during decode executes roughly **4x** the attention math of Sam's GQA model, yet decode is memory-bound anyway: burning idle desk compute to carry far fewer bytes down the hallway is a clear win. On Sam's H100, MLA fits **13 conversations**, and DeepSeek reports it even outperforms plain MHA. Across 61 layers (`512 + 64 = 576` numbers per layer), the 671B DeepSeek-V3 stores less KV per token than Sam's 8B Llama 3.1. Today `kv_lora_rank = 512` also appears in Kimi K2 and K3, GLM-5.3, and Mistral Large 4.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/09-mla-kv-cache-rows.png" alt="Four-way comparison of per-token KV cache rows across MHA, GQA, MQA, and MLA alongside DeepSeek-V2 Figure 3, showing 0, 3, 29, and 13 conversations on Sam's H100 and MLA's wider teal attention-compute bar" caption="All four per-token storage strategies lined up: MLA spends roughly 4x more decode attention math to shrink the cache to 13 conversations per H100 without losing multi-head expressiveness. Source: Zachary Huang, video still at 51:04." />
+
+### Reading Fewer Tokens (1): Sliding Windows, Chunks, and Attention Sinks
+
+Even with MLA, every new token still scans all 128K prior tokens in every layer. The bottom row of the attention map breaks that rule: **stop asking every layer to read the entire history.**
+
+Most of the time, a token mainly needs nearby words. **Sliding Window Attention (SWA)** masks out everything older than a fixed window $$W$$ (say 1,024 or 512 tokens), evicting older entries from the layer's cache. Stacking layers lets information hop one window backward per layer, like a relay line, yet a phone number printed on page 1 of a 40-page contract easily garbles across dozens of hops.
+
+Labs therefore build **hybrid stacks**: most layers slide locally while periodic **global layers** attend over the whole sequence so page 1 stays one hop away. Gemma 3 and Gemma 4 run **5 sliding layers (1,024) per 1 global layer**; StepFun's Step 5 Preview runs **3:1 (window 512)**; OpenAI's `gpt-oss-120b` alternates **1:1 (window 128)**; and Meta's Llama 4 replaces sliding windows with fixed non-overlapping **8,192-token chunks** (3 chunked RoPE layers per 1 global NoPE layer). Converting Sam's 32-layer model to a 3:1 sliding hybrid caps 24 layers at 1,024 tokens, leaving the 8 global layers to set cache size: concurrency jumps to **14 conversations**, and **attention compute drops for the first time**.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/10-swa-chunked-masks.png" alt="Comparison of sliding-window and chunked local attention configurations across Gemma 3/4, Step 5 Preview, gpt-oss-120b, and Llama 4 Maverick, paired with full triangle, sliding band, and chunked staircase attention masks" caption="Full, sliding-window, and Llama 4 chunked attention masks alongside real-world local-to-global layer ratios from 2025 and 2026 models. Source: Zachary Huang, video still at 56:17." />
+
+Sliding windows carry two real-world traps. First, **long-horizon agentic regressions can hide behind clean perplexity**. Mistral originally built Mistral Large 4 with 3:1 sliding windows (512 tokens) plus cross-layer KV sharing for a 16x smaller cache. Perplexity looked fine, yet after post-training, agentic coding benchmarks like SWE-bench degraded, forcing Mistral to perform surgery and convert those layers back to full attention plus sparse indexing.
+
+Second, windows collide with a hard rule of Softmax: **every head must distribute exactly 100% of its attention weight, even when nothing earlier is relevant.** Leftover weight piles onto the very first token of the sequence (remember GPT-2's head parking attention on `The`?), turning the first token into an **attention sink**, like an intern who spoke one word at the start of a meeting and now absorbs every bit of unwanted attention. Once the window slides past that intern, leftover weight spills onto real words and generation collapses.
+
+Labs converged on three polite ways for a head to say "nobody":
+
+1. **[StreamingLLM](https://arxiv.org/abs/2309.17453) (2023)**: Pin the first four tokens inside the window forever so the intern never leaves; requires zero retraining.
+2. **Learned attention sinks**: `gpt-oss-120b` and Xiaomi's `MiMo-V2.6-Pro` add one extra learned sink logit per head inside Softmax, an empty chair that never slides away.
+3. **[Gated Attention](https://arxiv.org/abs/2505.06708) (Qwen team, NeurIPS 2025 Best Paper)**: Put an input-dependent gate after each head's output before concatenation. A head with nothing useful to add simply turns its own volume down, removing the need for a sink altogether. The paper cut first-token attention share from **46.7% to 4.8%**, and both Qwen3.5 and Kimi K3 ship this gate.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/11-attention-sinks-three-fixes.png" alt="Three attention-sink fixes running side by side as the window slides past token one: StreamingLLM pins the first four tokens, gpt-oss routes leftover weight to a learned empty sink column, and Qwen gated attention turns the head's output dial down" caption="Three clean exits from the Softmax 100% sum rule: pin the initial tokens, add a learned empty sink slot, or gate each head's output volume. Source: Zachary Huang, video still at 1:00:54." />
+
+### Reading Fewer Tokens (2): Linear Attention, Gated DeltaNet, KDA, Mamba, and Hybrids
+
+Once page 1 leaves a sliding window, a window layer cannot see it at all. Can a cheap layer **remember the entire sequence inside a fixed-size memory that never grows**? That is the core promise of **Linear Attention**.
+
+In standard attention, Softmax sits right between $$Q K^{\top}$$ and $$V$$, forcing you to materialize the growing $$N \times N$$ score matrix first. Drop Softmax (using a positive feature map or simple Q/K normalization instead), and associativity lets you regroup the product:
+
+```math
+Q \left(K^{\top} V\right) = Q S
+```
+
+Here $$S = \sum_t k_t v_t^{\top}$$ is a fixed-size state matrix (just `128 × 128 = 16,384` numbers per head on Sam's dimensions, regardless of whether the sequence is 100 tokens or 128K tokens, compared against 17 billion pairwise scores). Each new token adds $$k_t v_t^{\top}$$ into $$S$$, keeping single-token decode at $$O(1)$$ constant cost and total full-sequence compute linear in $$O(N)$$ (versus Softmax's $$O(N^2)$$) with zero growing KV cache.
+
+Dropping Softmax comes with a steep penalty: **blurry associative recall**. Without exponentials sharpening the winner, weights smear across words; and a 128-dim key space can only keep roughly 128 orthogonal writes cleanly separated before thousands of contract tokens collide on top of one another. Ask for Amy's phone number from page 1 and plain linear attention returns a muddy blend.
+
+To keep a fixed-size state sharp, a layer needs **selective forgetting and targeted overwriting**. Three closely related designs dominate 2025 and 2026 hybrids:
+
+- **[Gated DeltaNet (GDN)](https://arxiv.org/abs/2412.06464)**: Combines Mamba-2's decay gate with the Delta update rule. Suppose code sets `x = 3` early on and later updates `x = 5`. Plain linear attention adds them and reads `8`; the Delta rule queries what is already stored (`3`), computes the difference (`5 - 3 = 2`), and writes only that error weighted by $$\beta_t$$ so `x` cleanly becomes `5`. Meanwhile a scalar decay dial $$\alpha_t \in (0, 1)$$ fades stale context globally (or wipes most of the state at a new file boundary). Qwen3-Next, Qwen3.5, and Qwen3.8 all use GDN.
+- **[Kimi Delta Attention (KDA)](https://arxiv.org/abs/2510.26692)**: Replaces GDN's single shared dial with **one independent decay dial per key channel** ($$\operatorname{Diag}(\alpha_t)$$), letting durable variables stay crisp while temporary noise fades fast. Kimi Linear and Kimi K3 both ship KDA.
+- **Mamba / Mamba-2**: A state-space cousin that likewise carries a fixed recurrent state where each input token selectively controls what to forget and what to stamp in (filler words barely touch the state while a new entity clears room).
+
+Feed a 40-page contract where Amy's phone number changes on page 30 into all five memories: full attention retrieves the exact string; plain linear attention returns a blur; GDN, KDA, and Mamba return much crisper answers, yet on long enough texts still fall short of lossless retrieval. **That is why no frontier lab ships fixed-state layers alone.** Production releases pair them in **3:1 or 4:1 hybrids**: Qwen3.5 and Qwen3.8 stack 3 GDN layers per full layer (see [Qwen3.8-Flash-Next Architecture Deep Dive](/blog/qwen38-next-技术报告深读)); Kimi K3 stacks **69 KDA layers with 24 Gated MLA layers** (~3:1, see [Kimi K3 Technical Report Deep Dive](/blog/kimi-k3-技术报告深读)); NVIDIA Nemotron 3 Ultra mixes 48 Mamba-2 layers with 12 attention layers (4:1).
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/12-five-memories-linear-gdn-kda-mamba.png" alt="Five-way comparison retrieving Amy's updated phone number from a 40-page contract: full attention gives exact recall with growing memory, plain linear attention blurs, while Gated DeltaNet, Kimi Delta Attention, and Mamba stay crisper in constant memory" caption="All four sub-quadratic memories maintain a fixed-size state and differ primarily in how they forget and overwrite; keeping one full-attention layer in every four restores exact long-range recall. Source: Zachary Huang, video still at 1:10:33." />
+
+Linear hybrids saw a sharp reversal across 2025 and 2026. MiniMax pushed linear hybrids furthest in M1 (7:1), then reverted all 62 layers of M2 back to full attention. Their pretraining lead cited three blunt reasons: clear deficits on **complex multi-hop reasoning**, far greater **numerical precision sensitivity**, and **immature kernel and systems tooling** compared to Softmax attention.
+
+<Callout type="tip" title="Systems extension: linear FLOPs do not automatically saturate a GPU">
+Beyond recall blur and precision sensitivity, linear hybrids exposed a major systems bottleneck in 2026: during training and long-prompt prefill, GDN parallelizes inside each 64-token chunk, yet **consecutive chunks remain serially dependent**. Under small batches or high tensor parallelism (TP8), a GPU receives only a dozen or so serial head chains, leaving nearly 90% of an H200's SMs idle; splitting the sequence with naive context parallelism spends 50.8% of forward time just preprocessing boundary states. For how decay-aware truncation, Auto CP, and Dual CP solve this (and where whole-model gains top out), read our deep dive on [FlashQLA: How Linear Attention Parallelizes 1M-Token Contexts](/blog/flashqla-线性注意力百万上下文并行).
+</Callout>
+
+### Reading Fewer Tokens (3): Sparse Attention, Sequence Compression, and the 1M Race
+
+Windows drop page 1; fixed states blur it. Sam wants exact storage without paying to read every token on every step. That brings us to **Sparse Attention**, the mechanism that spread fastest across late-2025 and 2026 open releases.
+
+[DeepSeek-V3.2](https://arxiv.org/abs/2512.02556) popularized **DSA (DeepSeek Sparse Attention)**. Ahead of main attention, a tiny FP8 **Lightning Indexer** with only a few heads skims every cached token like scanning headlines, picking only the top **2,048 tokens** (`index_topk` in `config.json`) for full attention. Serving cost per million tokens stays nearly flat out to 128K, and GLM-5.3, Kimi K3.1, post-surgery Mistral Large 4, and LongCat-2.5 all adopted it.
+
+Fetching 2,048 scattered single tokens, however, fights GPU memory coalescing. MiniMax, having walked away from linear attention in M2, returned in **MiniMax-M3** with block-sparse **[MSA](https://arxiv.org/abs/2606.13392)**: its indexer scores contiguous **128-token blocks** and fetches the top **16 blocks** (still 2,048 tokens total), turning loose-page fetches into whole-folder reads and decoding **15x faster** than M2 at 1M tokens.
+
+Still, pure sparse attention **cuts reading compute, not cache storage**: every token stays cached because the indexer might pick it later. At 1M tokens, KV cache capacity becomes the primary bottleneck again.
+
+April 2026's **DeepSeek-V4 (Pro and Flash)** therefore compresses *what is stored* along the sequence axis. All heads share one 4x-wide KV head, and layers split in half: **CSA (Compressed Sparse Attention)** learns to compress every 4 adjacent tokens into 1 entry and sparsely reads the top 1,024 entries; **HCA (Heavily Compressed Attention)** compresses every **128 tokens into 1 entry** and reads all entries densely; a 128-token local sliding window keeps immediate context lossless. Five months later, **DeepSeek-V4.1-Flash** layered cross-layer KV reuse and FP4 quantization on top, compressing per-token global KV from **389,120 bytes** in DeepSeek-V1 to **48,068 bytes** in V3.2, **3,514 bytes** in V4-Flash, and **890 bytes** in V4.1-Flash, a **437x** reduction in under three years (full mechanism breakdown in [DeepSeek-V4.1-Flash Technical Deep Dive](/blog/deepseek-v41-flash-技术深度解析-把-kv-cache-压缩做到极致)). Labs still do not agree on one winner: GLM's team saw long-context retrieval collapse when testing sliding-window hybrids and went sparse, while Qwen's 25B test model beat full attention with a linear hybrid yet still added block-compressed sparse attention (QSA) to the global layers of its Flash release.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/13-sparse-compressed-readers.png" alt="Side-by-side comparison of five attention readers: full attention stores and reads all; DSA stores all and reads scattered tokens; MiniMax reads contiguous blocks; DeepSeek-V4 CSA compresses 4-to-1 and reads sparsely; HCA compresses 128-to-1 and reads all, with only CSA and HCA shrinking storage" caption="Pure sparse attention shrinks reads while keeping storage unchanged; DeepSeek-V4's CSA and HCA compress along the sequence axis so both storage and reads collapse together. Source: Zachary Huang, video still at 1:18:56." />
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/14-deepseek-kv-437x.png" alt="DeepSeek cross-generation global KV cache per token chart: V1 at 389,120 bytes, V3.2 at 48,068 bytes, V4-Flash at 3,514 bytes, and V4.1-Flash at 890 bytes, marking a 437x reduction in under three years alongside V4.1-Flash cross-layer reuse" caption="Four generations of DeepSeek KV cache compression: a 437x drop in under three years, combining latent compression, sequence compression, sparse indexing, and cross-layer reuse. Source: Zachary Huang, video still at 1:19:54." />
+
+Race all eight attention mechanisms on Sam's single 80 GB H100 up to **1,048,576 tokens (1M)**: MHA runs out of memory first, followed by GQA and pure sparse DSA (which still keep every token's KV). MQA, MLA, 3:1 sliding windows, 3:1 linear attention, and 3:1 GDN all make it to a million tokens, while stacked 2026 architectures like DeepSeek-V4-Flash barely rise off the floor.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/15-all-eight-1m-race.png" alt="1,048,576-token race across all eight attention mechanisms on Sam's H100: MHA, GQA, and pure sparse attention run out of memory; MQA, MLA, sliding window, linear attention, and Gated DeltaNet fit at 1M; DeepSeek-V4-Flash sits at the bottom as a razor-thin KV bar" caption="The million-token verdict across all eight attention designs on one H100: every model-level fix gives something up to shrink memory or compute. Source: Zachary Huang, video still at 1:21:56." />
+
+For quick reference on mobile and desktop, here is the full eight-way (plus stacked 2026) trade-off table:
+
+<div className="overflow-x-auto [&_table]:min-w-[680px]">
+
+| Mechanism | Core Idea | Per-Token KV Cost | 1M-Context Compute | Exact Far Recall | Sam's H100 128K Concurrency (Pure Arithmetic) | Exemplar Models |
+| --- | --- | --- | --- | --- | --- | --- |
+| **MHA** | Separate K/V per query head | Highest (1x baseline) | Full $$O(N)$$ scan | Exact | 0 (68.7 GB each) | GPT-2, Llama 2 7B |
+| **GQA** | Groups of Q heads share K/V | $$1/G$$ (1/4 on Sam's) | Same as MHA | Exact | 3 (17.2 GB each) | Llama 3.1, Qwen3 full layers |
+| **MQA** | All heads share 1 K/V pair | $$1/H$$ (1/32) | Same as MHA | Exact, slight quality drop | 29 (2.15 GB each) | PaLM, early fast decoders |
+| **MLA** | Low-rank latent + decoupled RoPE | Tiny (~576 scalars/layer) | ~4x decode math | Exact, beats MHA | 13 (4.83 GB each) | DeepSeek-V2/V3, Kimi K2/K3, GLM-5.3 |
+| **SWA Hybrid** | Mostly sliding + periodic global | Set by global layers (~1/4) | Window layers capped | Lost in window, rescued by global | 14 (at 3:1 mix) | Gemma 3/4, gpt-oss-120b, Llama 4 |
+| **Linear / GDN / KDA Hybrid** | Fixed state matrix + periodic global | Fixed state + global KV | Linear layers constant per step | Blurry alone, rescued by global | ~14 (at 3:1 mix) | Qwen3.5/3.8, Kimi K3, Nemotron 3 |
+| **DSA / Block-Sparse MSA** | Cheap indexer picks top-2048 tokens or 16 blocks | Unchanged (stores all) | Indexer + fixed 2K read | Near-exact via indexer | Same as GQA/MLA | DeepSeek-V3.2, MiniMax-M3, Mistral Large 4 |
+| **CSA / HCA / CSA2** | 4:1 / 128:1 sequence compression + sparse/reuse | Ultra-low (V4-Flash 3.5 KB -> V4.1 890 B) | V4 uses 27% of V3.2 | Local 128 window + sparse global | Under 0.5 GB per 128K chat | DeepSeek-V4 Pro/Flash, V4.1-Flash |
+
+</div>
+
+## Question 3: How Do We Grow a Model Without Paying for All of It on Every Token?
+
+With attention settled, turn to the other half of the block: the **MLP**, holding 70% of all weights. Sam now faces a different problem: his 8B chatbot is fast, yet its answers on hard coding and reasoning questions fall short. His friend Ben suggests a 10x larger dense model (80B). Bigger models do tend to know more, but dense models push every token through every weight, demanding **10x the memory (160 GB) and 10x the compute per token**. Amy says no on sight.
+
+So the question becomes: **can a model hold vastly more parameters while each token pays compute for only a small slice of them?**
+
+### Mixture of Experts (MoE): Total vs. Active Parameters and Syntactic Triage
+
+**Mixture of Experts (MoE)** replaces one wide MLP room with multiple independent expert rooms behind a tiny **router**. Picture hospital triage: instead of sending every patient to every doctor in the building, a triage desk routes each patient to just two specialists.
+
+In late 2023's [Mixtral 8x7B](https://arxiv.org/abs/2401.04088), a small linear router scores each token against 8 experts, keeps only the top 2, applies Softmax to those two weights, runs only those two experts, and adds their weighted outputs back to the residual stream. The remaining six experts stay untouched. Built at Sam's dimensions (8 experts, top-2), **total parameters jump to 47.5B while active parameters per token stay around 13.7B** (real Mixtral is 46.7B total / 12.9B active).
+
+Do experts specialize into a "cardiologist" and a "neurologist", splitting biology from philosophy? When the Mixtral team checked real routing logs, they found no clean split by high-level topic. Instead, **the router triages by surface syntax and token form**: Python's `self` keyword or indentation whitespace reliably lands on the same experts. Even Meta, which kept Llama 3 dense for training stability, switched in Llama 4 Maverick (400B total, 17B active, 128 experts picking 1 plus 1 shared expert on alternating layers).
+
+Yet MoE enforces one unforgiving rule that comes back in our final chapter: **you pay compute for active parameters, but you pay memory for total parameters.** Because routing happens per token, every expert must sit resident in GPU memory ready for whichever token arrives next. At 47.5B parameters (95 GB in BF16), Sam's 80 GB H100 still overflows. That is why Kimi K3's 2.78T parameters (~5.6 TB in BF16) must be sharded across many GPUs.
+
+### Fine-Grained Experts, Shared Experts, Auxiliary-Loss-Free Balancing, and Zero Experts
+
+Amy asks the natural follow-up: if 8 experts work so well, why do 2025 and 2026 configs pack hundreds of tiny experts per layer (256 in DeepSeek-V3, 512 in Qwen3.5, **896 in Kimi K3**)?
+
+[DeepSeekMoE](https://arxiv.org/abs/2401.06066) identified two bottlenecks in coarse MoE:
+
+1. **Knowledge hybridity**: Choosing 2 of 8 experts gives only 28 pairs. A token needing a mix of code and math gets forced into the closest two bulky experts, turning every expert into a generalist family doctor who also pulls teeth. Slicing each expert's hidden width into 4 smaller experts and selecting 4x as many preserves identical parameter count and compute while exploding combination diversity from 120 pairs (16 choose 2) to **4.4 billion** combinations (64 choose 8), unlocking narrow specialization.
+2. **Knowledge redundancy**: Universal basics like grammar end up duplicated across dozens of routed experts. Adding a **shared expert** that every token always visits acts like a hospital front desk holding common knowledge in one place, freeing routed experts to specialize. DeepSeek-V3 pairs 256 small routed experts (top-8) with 1 shared expert, matching one dense MLP in active width while scaling to **671B total / 37B active**.
+
+With hundreds of experts, free routers quickly suffer **routing collapse**: a few experts improve slightly early in training, attract more tokens, improve faster, and starve the rest while idle GPUs sit playing solitaire. The classic fix adds an **auxiliary load-balancing loss** penalizing uneven usage, which fights next-token prediction gradients and slightly degrades model quality.
+
+[DeepSeek-V3](https://arxiv.org/abs/2412.19437) replaced that with **auxiliary-loss-free balancing**: each expert gets a small scalar routing bias **added only when selecting top-k experts, never applied to the output gating weights**. Overloaded experts get nudged down; idle experts get nudged up. Load flattens without distorting training gradients, achieving both tighter balance and better perplexity. DeepSeek, Kimi, GLM, MiniMax, and StepFun all route this way now.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/16-moe-load-balance.png" alt="Side-by-side comparison of auxiliary loss versus DeepSeek-V3 routing bias for MoE load balancing: both balance expert load, but auxiliary loss pulls model gradients and slightly worsens next-token loss, while routing bias adjusts only triage selection and keeps model prediction untouched" caption="Auxiliary-loss-free balancing tweaks only top-k triage thresholds while leaving output weights and next-token gradients untouched. Source: Zachary Huang, video still at 1:33:50." />
+
+Even with fine-grained MoE, an obscure technical term and a plain comma still run the same number of experts. Meituan's [LongCat-Flash](https://arxiv.org/abs/2509.01322) and LongCat-2.5 go one step further with **Zero Experts**. Alongside 768 real experts in LongCat-2.5 sit 128 no-op exit doors that pass a token through unchanged, costing zero FLOPs and zero weights. Easy tokens exit early; hard tokens use full capacity. In the 560B LongCat-Flash, active parameters flex dynamically between **18.6B and 31.3B per token** (averaging ~27B).
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/17-mlp-moe-family.png" alt="Five-stage evolution of the MLP and MoE family: GPT-2 dense MLP, Llama 3.1 SwiGLU, Mixtral 8 choose 2, DeepSeek-V3 256 small plus 1 shared expert, and LongCat-2.5 zero experts, showing blue weight-memory blocks multiplying dramatically while green per-token compute stays almost flat" caption="Five generations of the MLP half of the block: total resident weights (blue) expand massively from left to right while per-token active compute (green) barely moves, often touching only 1/20 to 1/30 of total weights. Source: Zachary Huang, video still at 1:36:26." />
+
+## Question 4: Have 2026 Frontier Models Started Changing GPT-2's Last Three Untouched Components?
+
+After swapping attention and splitting the MLP into hundreds of experts, three components of Sam's model remained untouched since GPT-2 in 2019: the single-lane residual stream, the single-token entrance lookup table, and one-token-per-pass decoding at the exit. Over 2025 and 2026, frontier labs started changing all three.
+
+### Rewiring the Residual Stream: DeepSeek mHC and Kimi Attention Residuals
+
+In a standard residual stream, every layer adds its edit into one lane with a fixed weight of 1. As Kimi's team observed, stacking 64 or 100 edits into one sum swells the stream's norm until any early layer's edit gets diluted to a sliver that later layers cannot amplify back up. Mathematically, a standard residual stream behaves like **plain linear attention running vertically across depth**, suffering the same accumulation blur we saw across tokens.
+
+Two labs shipped distinct production fixes:
+
+- **DeepSeek [mHC (Manifold-Constrained Hyper-Connections)](https://arxiv.org/abs/2512.24880)**: Widens the single residual highway into **four parallel lanes**. Each layer learns mixtures to read from and write back to the four lanes, passing through a 4x4 mixing junction between layers. Unconstrained Hyper-Connections blew up catastrophically: small amplifications compounded across layers until DeepSeek measured roughly **3,000x** signal explosion at 27B scale. mHC adds one tight mathematical rule, projecting every 4x4 junction onto the **doubly stochastic manifold** (non-negative entries with every row and column summing to 1). The junction can shuffle and average lanes, never amplify them. At roughly 7% extra training time, signal gain stays pinned near 1, shipping across all layers of DeepSeek-V4 (Qwen3.8-Flash-Next uses a related 4-stream residual read/write design).
+- **Kimi [Attention Residuals (AttnRes)](https://arxiv.org/abs/2603.15031)**: Turns Softmax attention sideways across depth. Each layer holds a learned query that scores earlier layer outputs, normalizing them to 100% so deep layers can directly pull up a specific early representation. To stay cheap, Kimi K3 groups layers into blocks (**Block AttnRes**), matching a standard residual baseline trained with **1.25x more compute** while adding under **2%** inference latency.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/18-residual-streams-mhc-attnres.png" alt="Three residual stream designs compared on one token: plain single lane adding every edit at weight 1, DeepSeek mHC running four lanes through doubly stochastic mixing junctions with gain near 1, and Kimi Attention Residuals letting layer 6 attend directly back to layer 2" caption="Rewiring the seven-year-old residual highway: mHC widens it into four strictly gain-bounded lanes, while AttnRes lets deeper layers selectively attend over earlier layer outputs. Source: Zachary Huang, video still at 1:41:52." />
+
+### Upgrading the Entrance Lookup: DeepSeek Engram Moves Phrase Knowledge to Host RAM
+
+GPT-2's embedding table looks up one token at a time, forcing early layers to burn compute reconstructing common multi-token phrases from scratch. In a probing example reproduced by DeepSeek's **[Engram](https://arxiv.org/abs/2601.07372)** paper, a model reading `Diana, Princess of Wales` still interprets `Wales` as the country after layer 2, a royal title at layer 4, and Princess Diana herself only by layer 6.
+
+Engram adds a massive **conditional N-gram phrasebook** indexed by hashing the last 2, 3, or 4 tokens into O(1) table rows and injecting the retrieved phrase vector straight into early residual layers. Every token still traverses every layer, yet early layers are freed from static memorization to perform deeper contextual reasoning.
+
+At matched parameters and compute, a 27B model with Engram beat a pure MoE baseline. Even better is the hardware payoff: **MoE made compute conditional; Engram makes memory conditional.** Because each token reads only a handful of rows by address with almost no GPU math, hundreds of billions of lookup parameters can live cheaply in **server host RAM** instead of scarce HBM. DeepSeek-V4.1-Flash carries **196B Engram parameters in host memory** (and Qwen3.8-Flash-Next similarly pairs a 51B host-memory N-gram table).
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/19-engram-phrase-lookup.png" alt="Side-by-side comparison without versus with DeepSeek Engram on 'Diana, Princess of Wales': without Engram six layers are spent building the entity meaning step by step, whereas with Engram an O(1) phrasebook lookup injects the full meaning at layer 1, freeing layers 2 through 6 for other work" caption="Engram offloads static multi-token phrase reconstruction into a hashed lookup table, freeing early backbone layers for real reasoning. Source: Zachary Huang, video still at 1:43:31." />
+
+### Breaking One-Token-Per-Pass Output: Multi-Token Prediction and DiffusionGemma
+
+The final untouched piece sits at the exit: streaming every weight down the H100 hallway just to emit one single token. Since that hallway trip already pays for enough bandwidth to verify several tokens at once, labs attacked decoding latency in two ways.
+
+The first is **Multi-Token Prediction (MTP)**. In DeepSeek-V3, **1** lightweight extra prediction layer sits on top of the trunk: as the trunk emits the current token, that extra layer drafts the single token right after it, and the next forward pass verifies the draft while emitting the following token in one memory-bound pass (up to 2 tokens per pass). DeepSeek-V3 reports **85% to 90%** draft acceptance and roughly **1.8x** faster decode throughput. Stacking more MTP layers (such as **3** in Step 5 Preview) lets the model draft three tokens ahead and verify all three in one pass: even if the first two match and the third misses, the model keeps the first two and writes its own token at the third spot, jumping three tokens on a single weight fetch.
+
+The second breaks left-to-right generation altogether: Google's **DiffusionGemma** (built on a 26B-A4B backbone). Leaving the Transformer block intact, it allocates a **256-token noisy canvas** of placeholders. On every forward pass, the model predicts the whole canvas at once; the sampler locks in the lowest-entropy (most confident) tokens and re-noises the rest, filling the block in up to 48 steps before committing it to the KV cache and starting the next canvas. Google reports **15 to 20 tokens per forward pass**, exceeding **1,100 tokens/s** for a single user on one H100.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/20-diffusion-gemma-canvas.png" alt="DiffusionGemma 256-token parallel denoising canvas racing autoregressive decoding: by forward pass 11, token-by-token generation produces 11 tokens while DiffusionGemma commits 188 tokens, citing 15 to 20 tokens per forward pass and over 1,100 tokens per second on H100" caption="Trading idle compute for parallel output: by pass 11, DiffusionGemma's 256-token denoising canvas has committed 188 tokens versus 11 for token-by-token decoding. Source: Zachary Huang, video still at 1:46:47." />
+
+## Finale: Twelve Frontier Models Swap by Swap, and Sam's Next Wall
+
+Zoom back out to Sam's decision: which 2026 open model should replace Llama 3.1 8B? Put ten representative 2025 and 2026 releases next to GPT-2 and Sam's model, and the seven-year arc breaks into clear waves: **shared KV heads first, then MoE experts, then MLA latents, then linear hybrids and sparse attention, and most recently residual streams, host-RAM lookups, and multi-token outputs.** Across competing labs, designs are converging on a common template: **MoE almost everywhere, compressed or partial KV caches, and mixed attention layers.**
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/21-frontier-12-models-grid.png" alt="Grid of 12 open models from GPT-2 (2019) and Llama 3.1 8B through 2026 flagships including DeepSeek-V4 Pro, Kimi K3, Qwen3.8, MiniMax-M3, GLM-5.3, Mistral Large 4, and Gemma 4 31B, illustrating each model as GPT-2's block with targeted swaps" caption="Twelve models on one board: strip away the marketing names and every 2026 frontier architecture reduces to GPT-2's block with specific modular swaps. Source: Zachary Huang, video still at 1:48:56." />
+
+Because dense 12-card grids shrink tiny on mobile screens, the table below lists every model on the board side by side (parameter figures reflect each lab's report and the video; omitted layer counts are noted explicitly):
+
+<div className="overflow-x-auto [&_table]:min-w-[720px]">
+
+| Model | Release | Layers | Params (Total / Active) | Attention & KV Swaps | MLP & Frontier Swaps |
+| --- | --- | --- | --- | --- | --- |
+| **GPT-2** | 2019 | 12 | 124M (dense) | Standard MHA + learned position table | Dense GELU MLP + plain residual |
+| **Llama 3.1 8B** | Jul 2024 | 32 | 8.03B (dense) | GQA (32Q / 8KV) + RoPE | Dense SwiGLU + RMSNorm + no biases |
+| **Llama 4 Maverick** | Apr 2025 | 48 | 400B / 17B | 3:1 chunked local (8,192) + global NoPE + GQA | MoE (128 choose 1 + 1 shared, alternating dense) |
+| **gpt-oss-120b** | Aug 2025 | 36 | 120B (MoE) | 1:1 sliding window (128) + learned sink + GQA | MoE (128 choose 4) |
+| **DeepSeek-V3.2** | Dec 2025 | 61 | 671B-class (MoE) | MLA (512 latent) + DSA sparse indexer (top-2048) | Fine-grained MoE + shared expert + routing bias + MTP |
+| **Gemma 4 31B** | Mar 2026 | 60 | 31B (dense) | 5:1 sliding window (1,024) + global + GQA | Dense SwiGLU (only dense 2026 model on the board) |
+| **DeepSeek-V4 Pro** | Apr 2026 | 61 | 1.6T / 49B | Shared wide KV + CSA (4:1 sparse) + HCA (128:1) + 128 window | 384 choose 6 fine-grained MoE + shared + **mHC 4-lane residual** |
+| **MiniMax-M3** | Jun 2026 | 60 | 428B (MoE) | **Block-sparse MSA** (16 of 128-tok blocks) + GQA | Fine-grained MoE + shared expert + routing bias |
+| **Kimi K3** | Jun 2026 | 93 | 2.78T / 104.2B | 69 KDA + 24 Gated MLA (NoPE) | 896 choose 16 experts (Stable LatentMoE) + **Block AttnRes** |
+| **Qwen3.8** | Aug 2026 | 92 | Multi-size MoE | 3:1 Gated DeltaNet + full attention (RoPE kept; QSA in Flash) | Fine-grained MoE + shared expert (4-stream residual + 51B N-gram in Flash-Next) |
+| **GLM-5.3** | Aug 2026 | Not shown on slide | MoE | MLA (512 latent) + DSA sparse indexer (`index_topk = 2048`) | Fine-grained MoE + shared expert + routing bias |
+| **Mistral Large 4** | Sep 2026 | 72 | ~1T / ~52B | Reverted 3:1 SWA+CLA to MLA + DSA + 1/4 NoPE | Fine-grained MoE + shared expert |
+
+</div>
+
+Now plug the smaller **DeepSeek-V4-Flash** (~3.5 KB KV per token) into Sam's 128K workload. A full 131,072-token conversation's KV cache plunges from **17 GB to under 0.5 GB**. After two hours of hunting down the KV cache wall, the cache problem is effectively solved.
+
+Then MoE's memory constraint immediately shows up. **DeepSeek-V4-Flash activates only 13B parameters per token, yet still holds 284B total parameters** (even with FP4 experts and FP8 non-expert weights, it overflows a single 80 GB GPU). For Sam and Amy, this does not erase hardware cost; it shifts the tightest bottleneck from KV cache to multi-GPU weight memory. The next purchase is a multi-GPU server rather than a larger cache.
+
+<Figure src="/images/posts/modern-llm-architectures-gpt2-to-2026/22-sam-payoff-catch.png" alt="Sam's payoff and catch: DeepSeek-V4-Flash slashes one 128K conversation's KV cache from 17 GB to under 0.5 GB, yet its 284B total weights (13B active, FP4 experts and FP8 other weights) still spill onto a second GPU" caption="Architecture optimization rarely erases hardware cost; it moves the tightest constraint onto hardware that scales more cleanly. With KV cache solved, total MoE weight residency becomes the new wall. Source: Zachary Huang, video still at 1:50:02." />
+
+Look back at the intimidating `config.json` wall from the introduction. Every field now clicks into place:
+
+- `num_key_value_heads` and `kv_lora_rank`: control **how much each token stores** in KV cache (shared heads or compressed latents).
+- `sliding_window`, `linear_attention_layers`, and `index_topk`: control **how much history each new token reads** (nearby window, fixed recurrent state, or indexed top-k).
+- `num_experts`, `num_experts_per_tok`, and `shared_experts`: control **how total model capacity decouples from per-token compute**.
+- `num_nextn_predict_layers`, along with frontier modules like mHC, AttnRes, and Engram: configure the newest swaps to multi-token drafting, residual streams, and host-RAM phrasebook lookups.
+
+If you want to dive straight into the primary papers and systems trade-offs behind any branch of this map, we have dedicated deep dives on the blog:
+
+- **Extreme KV compression**: [DeepSeek-V4.1-Flash Technical Deep Dive](/blog/deepseek-v41-flash-技术深度解析-把-kv-cache-压缩做到极致) (890 B/token, CSA2, CED, and 196B Engram)
+- **KDA + AttnRes + LatentMoE**: [Kimi K3 Technical Report Deep Dive](/blog/kimi-k3-技术报告深读)
+- **GDN + QSA + ablation counterexamples**: [Qwen3.8-Flash-Next Architecture Deep Dive](/blog/qwen38-next-技术报告深读) (including NoPE's post-training failure and 4-stream residual trade-offs)
+- **Linear attention's GPU parallelization wall**: [FlashQLA: How Linear Attention Parallelizes 1M-Token Contexts](/blog/flashqla-线性注意力百万上下文并行)
+- **GPU memory & serving engine fundamentals**: [GPU Inference Deployment Guide](/blog/gpu推理部署学习指南-从显存计算到性能优化) and [vLLM KV Cache Block Manager Deep Dive](/blog/vllm-kv-cache-block-manager-深度教程)
