@@ -274,5 +274,11 @@
     "target": "/images/posts/flashqla-线性注意力百万上下文并行/kernel-fusion-boundaries-en.svg",
     "sourceHash": "b0db817256c5d96f23eacfacd8ebe8d64d6d0244669d1d421f4cf1066f3e6387",
     "targetHash": "7987878ab62740c151fe42d164ef886d593e851e39e8dd4f90793d86fa5e80d5"
+  },
+  {
+    "source": "/images/posts/morality-self-deception-and-judgment/moral-cognition-loop.svg",
+    "target": "/images/posts/morality-self-deception-and-judgment/moral-cognition-loop-en.svg",
+    "sourceHash": "bdd96b4cbdefccf38f2fd49e5d111eaa4363276dc2b001b47a01e5ed54ec9e9d",
+    "targetHash": "a51c3ab5fcea26405b18eadad4265e235e50e53fa1251442ea93942bd330769c"
   }
 ]

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 396" width="960" height="396" role="img" aria-label="道德怎么影响智商：认识诚实与纠错循环">
+  <defs>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" />
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e6f56" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="396" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="700" fill="#1f1b16">道德怎么影响智商：反自欺与纠错循环</text>
+  <text x="32" y="60" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" fill="#6b6356">直面动机能保住求准与纠错，习惯靠借口免责则会让现实反馈失真</text>
+
+  <path d="M 768 114 L 768 84 L 418 84 L 418 110" fill="none" stroke="#2e6f56" stroke-width="1.8" marker-end="url(#arr-sage)" />
+  <rect x="498" y="72" width="190" height="24" rx="12" fill="#e7f3ee" stroke="#9ec7b6" stroke-width="1" />
+  <text x="593" y="88" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="600" fill="#235743">保留现实反馈，持续纠错</text>
+
+  <rect x="32" y="114" width="212" height="122" rx="10" fill="#ffffff" stroke="#d8cebc" stroke-width="1.5" />
+  <rect x="32" y="114" width="212" height="32" rx="10" fill="#f3ecde" />
+  <text x="48" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#7c5422">1. 欲望冒头</text>
+  <text x="48" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">嫉妒、恐惧或支配欲起来，</text>
+  <text x="48" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">行动暴露真实的价值排序。</text>
+  <text x="48" y="220" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#6b6356">米塞斯：行动即取舍</text>
+
+  <line x1="244" y1="175" x2="276" y2="175" stroke="#86663b" stroke-width="1.8" marker-end="url(#arr-amber)" />
+
+  <rect x="280" y="114" width="286" height="122" rx="10" fill="#fffaf0" stroke="#c48a3a" stroke-width="1.6" />
+  <rect x="280" y="114" width="286" height="32" rx="10" fill="#f3dfc0" />
+  <text x="296" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#7c4f13">2. 认识诚实：直面动机</text>
+  <text x="296" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">保持「二合一」内在追问，</text>
+  <text x="296" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#7c4f13">承认动机 · 承接选择 · 看清代价</text>
+  <text x="296" y="220" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#6b6356">阿伦特（反不思考）· 萨特（反自欺）</text>
+
+  <line x1="566" y1="175" x2="598" y2="175" stroke="#2f6b9a" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <rect x="602" y="114" width="326" height="122" rx="10" fill="#f4f8fc" stroke="#2f6b9a" stroke-width="1.6" />
+  <rect x="602" y="114" width="326" height="32" rx="10" fill="#dce9f5" />
+  <text x="618" y="135" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="700" fill="#1f4e75">3. 保住纠错：减少内耗</text>
+  <text x="618" y="168" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">分清事实依据与个人不甘，</text>
+  <text x="618" y="190" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#1f1b16">把清醒留给对齐现实，而不是替人设圆谎。</text>
+  <text x="618" y="220" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#4f677d">昆达：求准动机主导推理</text>
+
+  <path d="M 138 236 L 138 278" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="32" y="282" width="424" height="88" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="48" y="308" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#9b3422">不肯面对：道德脱离（班杜拉四位点）</text>
+  <text x="48" y="332" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#3a2a26">拿「为他好」「大家都这样」「他活该」关掉约束，</text>
+  <text x="48" y="352" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#6b524c">在最该追问动机和责任的地方提前终止思考。</text>
+
+  <path d="M 526 236 L 526 278" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="488" y="282" width="440" height="88" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="504" y="308" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#9b3422">习惯免责：纠错失灵（萨特自欺 · 昆达定向推理）</text>
+  <text x="504" y="332" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#3a2a26">用「我没得选」和假人设反复改写对事实的解释，</text>
+  <text x="504" y="352" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" fill="#6b524c">免责占满大脑，久而久之连现实反馈都读不准。</text>
+</svg>

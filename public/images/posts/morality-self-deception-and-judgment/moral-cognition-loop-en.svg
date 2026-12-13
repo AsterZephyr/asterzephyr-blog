@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 396" width="960" height="396" role="img" aria-label="How morality affects intelligence: anti-self-deception and error correction loop">
+  <defs>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#86663b" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6b9a" />
+    </marker>
+    <marker id="arr-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e6f56" />
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b94a34" />
+    </marker>
+  </defs>
+
+  <rect width="960" height="396" rx="14" fill="#fbf9f4" stroke="#e2dacb" stroke-width="1.5" />
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="18" font-weight="700" fill="#1f1b16">How Morality Shapes Intelligence: Refusing Self-Deception</text>
+  <text x="32" y="60" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12.5" fill="#6b6356">Facing your own motives keeps error correction alive; habitual excuses distort real feedback</text>
+
+  <path d="M 768 114 L 768 84 L 418 84 L 418 110" fill="none" stroke="#2e6f56" stroke-width="1.8" marker-end="url(#arr-sage)" />
+  <rect x="488" y="72" width="210" height="24" rx="12" fill="#e7f3ee" stroke="#9ec7b6" stroke-width="1" />
+  <text x="593" y="88" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#235743">Preserve feedback, keep correcting</text>
+
+  <rect x="32" y="114" width="212" height="122" rx="10" fill="#ffffff" stroke="#d8cebc" stroke-width="1.5" />
+  <rect x="32" y="114" width="212" height="32" rx="10" fill="#f3ecde" />
+  <text x="46" y="135" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#7c5422">1. Impulse Surfaces</text>
+  <text x="46" y="166" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#1f1b16">Envy, fear, or control rises;</text>
+  <text x="46" y="186" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#1f1b16">action reveals real value rank.</text>
+  <text x="46" y="218" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="10.8" fill="#6b6356">Mises: action is trade-off</text>
+
+  <line x1="244" y1="175" x2="276" y2="175" stroke="#86663b" stroke-width="1.8" marker-end="url(#arr-amber)" />
+
+  <rect x="280" y="114" width="286" height="122" rx="10" fill="#fffaf0" stroke="#c48a3a" stroke-width="1.6" />
+  <rect x="280" y="114" width="286" height="32" rx="10" fill="#f3dfc0" />
+  <text x="294" y="135" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#7c4f13">2. Epistemic Honesty</text>
+  <text x="294" y="166" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#1f1b16">Keep the two-in-one check running:</text>
+  <text x="294" y="190" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" font-weight="700" fill="#7c4f13">Name Motive · Own Choice · See Cost</text>
+  <text x="294" y="218" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="10.8" fill="#6b6356">Arendt (thinking) · Sartre (anti-bad-faith)</text>
+
+  <line x1="566" y1="175" x2="598" y2="175" stroke="#2f6b9a" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <rect x="602" y="114" width="326" height="122" rx="10" fill="#f4f8fc" stroke="#2f6b9a" stroke-width="1.6" />
+  <rect x="602" y="114" width="326" height="32" rx="10" fill="#dce9f5" />
+  <text x="616" y="135" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#1f4e75">3. Keep Error Correction</text>
+  <text x="616" y="166" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#1f1b16">Separate facts from personal sting;</text>
+  <text x="616" y="186" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#1f1b16">spend clarity on reality, not self-defense.</text>
+  <text x="616" y="218" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="10.8" fill="#4f677d">Kunda: accuracy-driven reasoning</text>
+
+  <path d="M 138 236 L 138 278" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="32" y="282" width="424" height="88" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="48" y="308" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#9b3422">Looking away: moral disengagement (Bandura)</text>
+  <text x="48" y="332" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#3a2a26">"For their own good," "everyone does it," "they deserved it"</text>
+  <text x="48" y="352" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#6b524c">switch off restraint and stop questioning early.</text>
+
+  <path d="M 526 236 L 526 278" fill="none" stroke="#b94a34" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-red)" />
+  <rect x="488" y="282" width="440" height="88" rx="10" fill="#fdf4f2" stroke="#c86a55" stroke-width="1.4" />
+  <text x="504" y="308" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#9b3422">Making excuses: blind to feedback (Sartre · Kunda)</text>
+  <text x="504" y="332" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#3a2a26">Hiding behind "I had no choice" and rewriting facts to stay right</text>
+  <text x="504" y="352" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="11.5" fill="#6b524c">burns mental energy until real feedback stops landing.</text>
+</svg>
